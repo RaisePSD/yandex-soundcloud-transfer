@@ -6,7 +6,8 @@ const HOME=C.BASE+'/you/sets';
 const SCOPE='sc-transfer-v1';
 const LOCK='soundcloud-transfer-dashboard-v1';
 let project=null,running=false,stopRequested=false,workingTab=null,dashboardTab=null,token=null,manualResolve=null;
-let logs=[],shownReview=25,searchTabCount=5;
+let logs=[],shownReview=25,searchTabCount=3;
+const runTabs=new Set();
 const reviewDone=Object.create(null);
 const pause=ms=>new Promise(r=>setTimeout(r,ms));
 function log(message,kind=''){
@@ -255,86 +256,35 @@ async function sendToTab(tabId,action,data={},timeout=30000){
     return reply;
   }finally{clearTimeout(timer);}
 }
-async function readyTab(tabId,expected){
-  const until=Date.now()+60000;let lastInjection=0,lastUrl='';
+async function readyTab(tabId,expected,previousDoc=null){
+  const until=Date.now()+45000;let lastInjection=0;
   while(Date.now()<until){
     checkStop();
-    let tab;
-    try{tab=await chrome.tabs.get(tabId);}catch(_){throw Error('Поисковая вкладка была закрыта.');}
-    const url=tab.url||tab.pendingUrl||'';
-    if(url!==lastUrl){lastUrl=url;log('  Вкладка поиска открывает: '+(url||'адрес ещё не получен'),'dim');}
-    // SoundCloud can redirect /you/sets to another authenticated route.
-    // The search worker only needs a loaded SoundCloud document, not that exact route.
-    if(tab.status==='complete'&&C.isSoundCloud(url)){
+    const tab=await chrome.tabs.get(tabId);
+    if(tab.status==='complete'&&C.samePage(tab.url,expected)){
       try{
         const reply=await chrome.tabs.sendMessage(tabId,{scope:SCOPE,action:'ping',token},{frameId:0});
-        if(reply?.ok&&C.isSoundCloud(reply.href))return;
+        if(reply?.ok&&C.samePage(reply.href,expected)&&reply.documentId!==previousDoc)return;
       }catch(_){}
-      if(Date.now()-lastInjection>1200){
-        try{
-          await chrome.scripting.executeScript({target:{tabId,frameIds:[0]},files:['core.js','content.js']});
-          lastInjection=Date.now();
-        }catch(error){
-          log('  Не удалось подключить поисковую вкладку: '+String(error.message||error),'error');
-          throw error;
-        }
+      if(Date.now()-lastInjection>500){
+        await chrome.scripting.executeScript({target:{tabId,frameIds:[0]},files:['core.js','content.js']});
+        lastInjection=Date.now();
       }
     }
-    await pause(180);
+    await pause(100);
   }
-  const last=await chrome.tabs.get(tabId).catch(()=>null);
-  throw Error('Поисковая вкладка не подключилась за 60 секунд. Адрес: '+String(last?.url||last?.pendingUrl||'неизвестен'));
+  throw Error('SoundCloud не открыл нужную страницу. Проверь вход и соединение.');
 }
 async function searchOnTab(tabId,expected){
   checkStop();
   const before=await chrome.tabs.get(tabId);
-  if(!C.isSoundCloud(before.url||before.pendingUrl))throw Error('Поисковая вкладка не на SoundCloud.');
-  // Always navigate through a full URL load. The old SPA fast-search clicked
-  // SoundCloud's search form and could unload the content script before it
-  // replied, producing "message channel closed" and aborting the whole run.
+  if(!C.isSoundCloud(before.url||before.pendingUrl))throw Error('Рабочая вкладка покинула SoundCloud.');
+  let previousDoc=null;
+  try{const old=await chrome.tabs.sendMessage(tabId,{scope:SCOPE,action:'ping',token},{frameId:0});previousDoc=old?.documentId??null;}catch(_){}
   if(C.samePage(before.url,expected))await chrome.tabs.reload(tabId);
   else await chrome.tabs.update(tabId,{url:expected});
-  await readyTab(tabId,expected);
+  await readyTab(tabId,expected,previousDoc);
   return sendToTab(tabId,'search',{expected},45000);
-}
-async function searchPool(indexes,onResult=null){
-  const todo=indexes.filter(i=>!project.overrides[i]);
-  const results=new Map();
-  if(!todo.length)return results;
-  const count=Math.min(searchTabCount,todo.length),tabs=[];
-  log('Параллельный поиск: '+count+' вкладок, '+todo.length+' треков.','success');
-  try{
-    for(let n=0;n<count;n++){
-      checkStop();
-      const tab=await chrome.tabs.create({url:HOME,active:false});
-      tabs.push(tab.id);
-    }
-    status('Поисковые вкладки готовы. Ищу совпадения и сразу добавляю найденное…');
-    await Promise.all(tabs.map(async(id,n)=>{await readyTab(id,HOME);log('Поисковая вкладка '+(n+1)+' готова.','success');}));
-    let cursor=0;
-    await Promise.all(tabs.map(async(tabId)=>{
-      while(true){
-        checkStop();
-        const position=cursor++;
-        if(position>=todo.length)return;
-        const index=todo[position],track=project.tracks[index];
-        let result;
-        try{
-          log('  Поиск ['+(index+1)+'/'+project.tracks.length+'] '+track.artist+' — '+track.title,'dim');
-          result=await searchOnTab(tabId,C.searchUrl(track));
-        }catch(error){
-          if(error.code==='STOP'){stopRequested=true;throw error;}
-          result={error:String(error.message||error)};
-          log('  Поиск пропущен ['+(index+1)+']: '+String(error.message||error),'error');
-        }
-        results.set(index,result);
-        if(onResult)await onResult(index,result);
-      }
-    }));
-    return results;
-  }finally{
-    await Promise.all(tabs.map(id=>chrome.tabs.remove(id).catch(()=>{})));
-  }
 }
 async function ready(expected,previousDoc=null){
   const until=Date.now()+45000;
@@ -385,9 +335,9 @@ async function prepare(){
   }
   if(workingTab===null){
     const t=await chrome.tabs.create({url:HOME,active:true});
-    workingTab=t.id;render();await ready(HOME);
+    workingTab=t.id;runTabs.add(t.id);render();await ready(HOME);
   }else{
-    await focus(workingTab);await go(HOME);
+    runTabs.add(workingTab);await focus(workingTab);await go(HOME);
   }
   await send('check',{expected:HOME});
   log('SoundCloud открыт в обычном профиле Chrome.','success');
@@ -409,35 +359,7 @@ function finishManual(ok){
   $('manual').hidden=true;resolve(ok);
 }
 async function searchTrack(expected){
-  checkStop();
-  if(fastFailures<2){
-    const t=await getWorking();
-    if(C.isSoundCloud(t.url)&&new URL(t.url).pathname.startsWith('/search')&&!C.samePage(t.url,expected)){
-      try{
-        const result=await send('search_fast',{expected},18000);
-        if(result.status==='fast'){
-          fastFailures=0;
-          if(!fastAnnounced){fastAnnounced=true;log('Быстрый поиск: без перезагрузки страницы.','success');}
-          return result;
-        }
-        fastFailures++;
-      }catch(error){
-        checkStop();
-        // Full-document search submissions may close the message port. Only
-        // this navigation case is recoverable; site errors/limits are not.
-        if(!/message port closed|receiving end does not exist|message channel closed|asynchronous response.*channel closed/i.test(String(error.message||error)))throw error;
-        const now=await getWorking();
-        if(C.samePage(now.url,expected)){
-          await ready(expected);
-          return send('search',{expected});
-        }
-        fastFailures++;
-      }
-      if(fastFailures===2)log('Интерфейс не поддержал быстрый поиск. Использую обычную навигацию без лишних пауз.','dim');
-    }
-  }
-  await go(expected);
-  return send('search',{expected});
+  return searchOnTab(workingTab,expected);
 }
 async function doTrack(index,presearched=null){
   checkStop();
@@ -453,7 +375,7 @@ async function doTrack(index,presearched=null){
       match={url,artist:'',title:'',manual:true};
       expected=url;fromSearch=false;await go(expected);
     }else{
-      if(presearched?.error)throw Object.assign(Error(presearched.error),{code:'SEARCH_TIMEOUT'});
+      if(presearched?.error)throw presearched.error;
       const response=presearched||await searchTrack(expected);
       ranked=C.rank(tr,response.candidates||[]);
       match=C.autoMatch(ranked);
@@ -531,8 +453,9 @@ async function doTrack(index,presearched=null){
 }
 async function run(mode,forcedIndexes=null){
   if(running||!project)return;
-  running=true;stopRequested=false;token=crypto.randomUUID();fastFailures=0;fastAnnounced=false;render();
+  running=true;stopRequested=false;
   try{
+    token=crypto.randomUUID();render();
     await withLock(async()=>{
       project=await readProject(project.id)||project;
       const list=forcedIndexes?forcedIndexes.slice():C.candidates(project,mode);
@@ -541,42 +464,61 @@ async function run(mode,forcedIndexes=null){
       log('Начинаю обработку: '+list.length+' треков. Не закрывай вкладку расширения.');
       await persist();await prepare();
       let done=0,streak=0;const recent=[];
-      let addQueue=Promise.resolve();
-      const enqueueAdd=(index,result)=> {
-        addQueue=addQueue.then(async()=>{
+      const tabs=[workingTab],count=Math.min(searchTabCount,list.length);
+      // One work tab per slot. Search in parallel, then serialize all playlist
+      // changes on the exact tabs holding those results. No second page load.
+      for(let n=1;n<count;n++){
+        checkStop();
+        const tab=await chrome.tabs.create({url:HOME,active:false});
+        runTabs.add(tab.id);tabs.push(tab.id);
+      }
+      log('Рабочих вкладок: '+tabs.length+'. Поиск параллельно, добавление без конфликтов.','success');
+      for(let start=0;start<list.length;start+=tabs.length){
+        checkStop();
+        const batch=list.slice(start,start+tabs.length);
+        status('Поиск '+(done+1)+'–'+(done+batch.length)+' из '+list.length+'…');
+        const results=await Promise.all(batch.map(async(index,n)=>{
+          if(project.overrides[index])return null;
+          try{return await searchOnTab(tabs[n],C.searchUrl(project.tracks[index]));}
+          catch(error){return {error};}
+        }));
+        checkStop();
+        // Global errors (login, limits, navigation, closed tab) stop before writes.
+        const fatal=results.find(r=>r?.error&&!C.isTrackIssue(r.error.code));
+        if(fatal)throw fatal.error;
+        for(let n=0;n<batch.length;n++){
           checkStop();
-          status('Добавляю трек '+(done+1)+' из '+list.length+' · найдено '+(done+1));
-          const outcome=await doTrack(index,result);
+          workingTab=tabs[n];render();
+          status('Обрабатываю '+(done+1)+' из '+list.length+'…');
+          const outcome=await doTrack(batch[n],results[n]);
           done++;render();
           const failed=outcome==='skipped_error';
           streak=failed?streak+1:0;recent.push(failed?1:0);if(recent.length>10)recent.shift();
-          if(streak>=3||recent.reduce((a,b)=>a+b,0)>=5)throw Error('Слишком много ошибок загрузки подряд. Останавливаю перенос: проверь сайт и соединение.');
-          checkStop();await pause(120);
-        });
-        return addQueue;
-      };
-      // Search results are consumed as soon as each worker finds them.
-      // All playlist writes stay serialized in the single authenticated work tab.
-      const workers=searchPool(list,enqueueAdd);
-      for(const i of list.filter(index=>Boolean(project.overrides[index])))enqueueAdd(i,null);
-      await workers;
-      await addQueue;
+          if(streak>=3||recent.reduce((a,b)=>a+b,0)>=5)throw Error('Слишком много ошибок загрузки. Проверь сайт и соединение.');
+        }
+      }
       status('Партия завершена');log('Партия завершена. Проверь плейлисты SoundCloud.','success');await persist();
     });
   }catch(error){
     if(stopRequested){status('Остановлено — прогресс сохранён');log('Остановлено. Можно продолжить.');}
     else fail(error);
     // Cancel an outstanding DOM operation, if any. Do not retry blindly.
-    if(workingTab!==null)try{await chrome.tabs.sendMessage(workingTab,{scope:SCOPE,token,action:'cancel'},{frameId:0});}catch(_){}
+    await cancelTabs();
   }finally{
-    finishManual(false);running=false;stopRequested=false;token=null;render();
+    finishManual(false);
+    const close=[...runTabs];runTabs.clear();workingTab=null;
+    await Promise.allSettled(close.map(id=>chrome.tabs.remove(id)));
+    running=false;stopRequested=false;token=null;render();
     if(dashboardTab!==null)await focus(dashboardTab);
   }
+}
+async function cancelTabs(){
+  await Promise.allSettled([...runTabs].map(id=>chrome.tabs.sendMessage(id,{scope:SCOPE,token,action:'cancel'},{frameId:0})));
 }
 async function stop(){
   if(!running)return;
   stopRequested=true;render();status('Остановка после текущего действия…');finishManual(false);
-  if(workingTab!==null)try{await chrome.tabs.sendMessage(workingTab,{scope:SCOPE,token,action:'cancel'},{frameId:0});}catch(_){}
+  await cancelTabs();
 }
 function download(name,data,type='text/plain;charset=utf-8'){
   const url=URL.createObjectURL(new Blob([data],{type})),a=document.createElement('a');
@@ -587,13 +529,13 @@ $('pasteToggle').addEventListener('click',()=>{$('pasteBox').hidden=!$('pasteBox
 $('loadText').addEventListener('click',()=>{try{loadParsed(C.parseList($('paste').value),'Вставленный список').then(()=>{$('pasteBox').hidden=true;}).catch(fail);}catch(e){fail(e);}});
 $('export').addEventListener('click',()=>chrome.tabs.create({url:'https://ymusicexport.com/ru',active:true}).catch(fail));
 $('openLibrary').addEventListener('click',()=>chrome.tabs.create({url:HOME,active:true}).catch(fail));
-$('test').addEventListener('click',()=>run('test'));$('all').addEventListener('click',()=>run('all'));$('retry').addEventListener('click',()=>run('retry'));
+$('test').addEventListener('click',()=>run('test').catch(fail));$('all').addEventListener('click',()=>run('all').catch(fail));$('retry').addEventListener('click',()=>run('retry').catch(fail));
 $('searchTabs').addEventListener('change',async()=>{
   const value=Number($('searchTabs').value);
-  if(!Number.isInteger(value)||value<1||value>15){$('searchTabs').value=String(searchTabCount);return;}
+  if(!Number.isInteger(value)||value<1||value>3){$('searchTabs').value=String(searchTabCount);return;}
   searchTabCount=value;
   await chrome.storage.local.set({searchTabCount});
-  log('Количество поисковых вкладок: '+searchTabCount+'.','dim');
+  log('Количество рабочих вкладок: '+searchTabCount+'.','dim');
 });
 $('stop').addEventListener('click',stop);
 $('addFirstReview').addEventListener('click',()=>addFirstReview().catch(fail));
@@ -606,12 +548,12 @@ $('backup').addEventListener('click',()=>{if(project)download('soundcloud-progre
 $('saveLog').addEventListener('click',()=>download('soundcloud-log.txt',logs.map(l=>l.time+' '+l.message).join('\n')));
 $('moreReview').addEventListener('click',()=>{shownReview+=25;renderReview();});
 window.addEventListener('beforeunload',event=>{if(running){event.preventDefault();event.returnValue='';}});
-chrome.tabs.onRemoved.addListener(tabId=>{if(tabId===workingTab){workingTab=null;if(running){stopRequested=true;finishManual(false);}render();}});
+chrome.tabs.onRemoved.addListener(tabId=>{if(runTabs.has(tabId)){runTabs.delete(tabId);if(tabId===workingTab)workingTab=null;if(running){stopRequested=true;finishManual(false);void cancelTabs();}render();}});
 (async()=>{
   try{
     dashboardTab=(await chrome.tabs.getCurrent())?.id??null;
     const {lastProject,searchTabCount:storedSearchTabs}=await chrome.storage.local.get(['lastProject','searchTabCount']);
-    searchTabCount=Number.isInteger(storedSearchTabs)&&storedSearchTabs>=1&&storedSearchTabs<=15?storedSearchTabs:5;
+    searchTabCount=Number.isInteger(storedSearchTabs)&&storedSearchTabs>=1&&storedSearchTabs<=3?storedSearchTabs:3;
     $('searchTabs').value=String(searchTabCount);
     if(lastProject){project=await readProject(lastProject);if(project){logs=[];for(const item of project.logs||[])log(item.message,item.kind);log('Сохранённый список восстановлен.');status('Можно продолжить перенос');}}
     if(!project)log('Готово. Выбери TXT / CSV или вставь список.');
