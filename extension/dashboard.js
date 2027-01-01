@@ -312,18 +312,17 @@ async function searchPool(indexes,onResult=null){
         const position=cursor++;
         if(position>=todo.length)return;
         const index=todo[position],track=project.tracks[index];
+        let result;
         try{
           log('  Поиск ['+(index+1)+'/'+project.tracks.length+'] '+track.artist+' — '+track.title,'dim');
-          const result=await searchOnTab(tabId,C.searchUrl(track));
-          results.set(index,result);
-          if(onResult)await onResult(index,result);
+          result=await searchOnTab(tabId,C.searchUrl(track));
         }catch(error){
           if(error.code==='STOP'){stopRequested=true;throw error;}
-          const failed={error:String(error.message||error)};
-          results.set(index,failed);
+          result={error:String(error.message||error)};
           log('  Поиск пропущен ['+(index+1)+']: '+String(error.message||error),'error');
-          if(onResult)await onResult(index,failed);
         }
+        results.set(index,result);
+        if(onResult)await onResult(index,result);
       }
     }));
     return results;
