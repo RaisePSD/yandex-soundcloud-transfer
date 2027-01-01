@@ -6,7 +6,7 @@ const HOME=C.BASE+'/you/sets';
 const SCOPE='sc-transfer-v1';
 const LOCK='soundcloud-transfer-dashboard-v1';
 let project=null,running=false,stopRequested=false,workingTab=null,dashboardTab=null,token=null,manualResolve=null;
-let logs=[],shownReview=25,searchTabCount=5,importing=false,importTab=null,importCancelled=false;
+let logs=[],shownReview=25,searchTabCount=1,importing=false,importTab=null,importCancelled=false;
 const runTabs=new Set();
 const reviewDone=Object.create(null);
 const pause=ms=>new Promise(r=>setTimeout(r,ms));
@@ -477,7 +477,7 @@ async function run(mode,forcedIndexes=null){
       log('Начинаю обработку: '+list.length+' треков. Не закрывай вкладку расширения.');
       await persist();await prepare();
       let done=0,streak=0;const recent=[];
-      const tabs=[workingTab],count=Math.min(searchTabCount,list.length);
+      const tabs=[workingTab],count=Math.min(searchTabCount,2,list.length);
       // One work tab per slot. Search in parallel, then serialize all playlist
       // changes on the exact tabs holding those results. No second page load.
       for(let n=1;n<count;n++){
@@ -539,7 +539,9 @@ async function stop(){
 function yandexStep(expected,reset=false){
   const u=new URL(location.href);
   if(u.origin+u.pathname.replace(/\/$/,'')!==expected)return {error:'Открылась другая страница. Войди в Яндекс Музыку и скопируй точную ссылку на плейлист.'};
-  const page=document.querySelector('main,[role="main"]')||document.body;
+  // Yandex sometimes renders playlist rows outside its <main> landmark (SPA portals/layout wrappers).
+  // Search the full document so the importer sees the same rows as DevTools document-wide checks.
+  const page=document.body;
   const body=(page?.innerText||'').slice(0,4000);
   if(/captcha|подтвердите, что вы не робот|слишком много запросов|access denied/i.test(body))return {error:'Яндекс Музыка ограничила доступ. Открой сайт вручную.'};
   const rowSelector='[class*="CommonTrack_root"],[class*="TrackCard_root"],[data-test-id="TRACK"],[data-testid="track-row"],.d-track';
@@ -561,9 +563,18 @@ function yandexStep(expected,reset=false){
       values.push({artist,title:suffix&&!title.includes(suffix)?title+' '+suffix:title});
     }
   }
-  let scroller=null;
-  for(let n=rows[0]?.parentElement;n;n=n.parentElement){
-    if(n.clientHeight>50&&n.scrollHeight>n.clientHeight+3&&/auto|scroll|overlay/.test(getComputedStyle(n).overflowY)){scroller=n;break;}
+
+  // Yandex renders a short inner PinsList inside the actual virtualized playlist
+  // scroller. Selecting the first scrollable ancestor only moves that inner list
+  // a few hundred pixels and silently misses most of a long playlist. Pick the
+  // largest scrollable ancestor of a track; fall back to the largest page scroller.
+  const isScrollable=n=>n&&n.clientHeight>50&&n.scrollHeight>n.clientHeight+3&&/auto|scroll|overlay/.test(getComputedStyle(n).overflowY);
+  const ancestors=[];
+  for(let n=rows[0]?.parentElement;n&&n!==document.body;n=n.parentElement)if(isScrollable(n))ancestors.push(n);
+  let scroller=ancestors.sort((a,b)=>b.scrollHeight-a.scrollHeight)[0]||null;
+  if(!scroller){
+    const candidates=[...document.querySelectorAll('body *')].filter(isScrollable);
+    scroller=candidates.sort((a,b)=>b.scrollHeight-a.scrollHeight)[0]||null;
   }
   if(!scroller)scroller=document.scrollingElement||document.documentElement;
   const height=scroller.scrollHeight,viewport=scroller.clientHeight,top=scroller.scrollTop;
@@ -573,11 +584,11 @@ function yandexStep(expected,reset=false){
     const m=clean(n.textContent).match(/(?:^|\s)(\d[\d\s\u00a0\u202f]*)\s+(?:трек(?:а|ов)?|tracks?)(?:\s|$|[·,])/i);
     if(m){const count=Number(m[1].replace(/\s/g,''));if(count>0&&count<=10000){advertised=count;break;}}
   }
-  if(reset){scroller.scrollTop=0;return {rows:[],ready:rows.length>0,advertised,top:0,height,end:false};}
-  if(!rows.length)return {rows:[],ready:false,advertised,top,height,end:false};
+  if(reset){scroller.scrollTop=0;return {rows:[],ready:rows.length>0,advertised,top:0,height,end:false,scrollerHeight:height,scrollerClass:String(scroller.className||'').slice(0,120)};}
+  if(!rows.length)return {rows:[],ready:false,advertised,top,height,end:false,scrollerHeight:height};
   const end=top>=max-4;
   if(!end)scroller.scrollTop=Math.min(max,top+Math.max(100,Math.floor(viewport*0.68)));
-  return {rows:values,ready:true,advertised,top,height,end,unreadable:rows.length-values.length};
+  return {rows:values,ready:true,advertised,top,height,end,unreadable:rows.length-values.length,scrollerHeight:height,scrollerClass:String(scroller.className||'').slice(0,120)};
 }
 async function importYandex(){
   if(running||importing)return;
@@ -660,7 +671,7 @@ $('openLibrary').addEventListener('click',()=>editTab(()=>chrome.tabs.create({ur
 $('test').addEventListener('click',()=>run('test').catch(fail));$('all').addEventListener('click',()=>run('all').catch(fail));$('retry').addEventListener('click',()=>run('retry').catch(fail));
 $('searchTabs').addEventListener('change',async()=>{
   const value=Number($('searchTabs').value);
-  if(!Number.isInteger(value)||value<1||value>5){$('searchTabs').value=String(searchTabCount);return;}
+  if(!Number.isInteger(value)||value<1||value>2){$('searchTabs').value=String(searchTabCount);return;}
   searchTabCount=value;
   await chrome.storage.local.set({searchTabCount});
   log('Количество рабочих вкладок: '+searchTabCount+'.','dim');
@@ -681,7 +692,7 @@ chrome.tabs.onRemoved.addListener(tabId=>{if(runTabs.has(tabId)){runTabs.delete(
   try{
     dashboardTab=(await chrome.tabs.getCurrent())?.id??null;
     const {lastProject,searchTabCount:storedSearchTabs}=await chrome.storage.local.get(['lastProject','searchTabCount']);
-    searchTabCount=Number.isInteger(storedSearchTabs)&&storedSearchTabs>=1&&storedSearchTabs<=5?storedSearchTabs:5;
+    searchTabCount=Number.isInteger(storedSearchTabs)&&storedSearchTabs>=1&&storedSearchTabs<=2?storedSearchTabs:1;
     $('searchTabs').value=String(searchTabCount);
     if(lastProject){project=await readProject(lastProject);if(project){logs=[];for(const item of project.logs||[])log(item.message,item.kind);log('Сохранённый список восстановлен.');status('Можно продолжить перенос');}}
     if(!project)log('Готово. Выбери TXT / CSV или вставь список.');
