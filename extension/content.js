@@ -39,7 +39,7 @@ function check(){
   if(aborted)throw Error('Остановлено пользователем.');
   if(!C.isSoundCloud(location.href))throw Error('Рабочая вкладка уже не на SoundCloud.');
   const body=(document.body?.innerText||'').slice(0,16000);
-  if(/^\s*(?:verify you are human|please verify that you are human|access denied|too many requests|rate limit exceeded|you have been blocked|доступ запрещён|слишком много запросов|our robots think you)/im.test(body))
+  if(/(?:verify you are human|please verify that you are human|access denied|too many requests|rate limit exceeded|you have been blocked|доступ запрещ[её]н|доступ временно ограничен|почему эта блокировка|поведении браузера нас насторожило|свяжитесь со службой поддержки|слишком много запросов|our robots think you)/i.test(body))
     throw Error('SoundCloud показывает проверку или ограничение доступа. Перенос остановлен.');
   const login=named(/^(?:sign in|log in|войти)$/i);
   if(login.length)throw Error('SoundCloud просит войти. Откройте рабочую вкладку и войдите обычным способом, затем продолжите.');
@@ -241,6 +241,8 @@ function setInput(input,value){
   input.dispatchEvent(new Event('change',{bubbles:true}));
 }
 async function createPlaylist(data){
+  // Respect SoundCloud's anti-abuse limits: pause before opening/saving a new playlist.
+  await pause(3500);check();
   const name=String(data.playlist||''),url=C.canonicalTrackUrl(data.trackUrl);
   const ctx=creationContext;
   creationContext=null; // Never reuse consent for two saves.
@@ -308,6 +310,8 @@ async function openDialog(trackUrl,expected,fromSearch){
   check();
 }
 async function addToPlaylist(data){
+  // Pace playlist writes; concurrent searches must not become concurrent writes.
+  await pause(2200);check();
   const trackUrl=C.canonicalTrackUrl(data.trackUrl);
   const name=String(data.playlist||'');
   if(!trackUrl||!escName(name))throw Error('Недопустимый трек или плейлист.');
