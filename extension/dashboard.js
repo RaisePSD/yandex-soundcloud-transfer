@@ -539,7 +539,9 @@ async function stop(){
 function yandexStep(expected,reset=false){
   const u=new URL(location.href);
   if(u.origin+u.pathname.replace(/\/$/,'')!==expected)return {error:'Открылась другая страница. Войди в Яндекс Музыку и скопируй точную ссылку на плейлист.'};
-  const page=document.querySelector('main,[role="main"]')||document.body;
+  // Yandex sometimes renders playlist rows outside its <main> landmark (SPA portals/layout wrappers).
+  // Search the full document so the importer sees the same rows as DevTools document-wide checks.
+  const page=document.body;
   const body=(page?.innerText||'').slice(0,4000);
   if(/captcha|подтвердите, что вы не робот|слишком много запросов|access denied/i.test(body))return {error:'Яндекс Музыка ограничила доступ. Открой сайт вручную.'};
   const rowSelector='[class*="CommonTrack_root"],[class*="TrackCard_root"],[data-test-id="TRACK"],[data-testid="track-row"],.d-track';
