@@ -7,35 +7,37 @@ const code=fs.readFileSync(require.resolve('../dashboard.js'),'utf8');
 class El{
   constructor(){this.children=[];this.handlers={};this.hidden=false;this.disabled=false;this.className='';this.classList={toggle(){}};this.value='';this.textContent='';}
   addEventListener(n,fn){this.handlers[n]=fn;}
-  append(...v){this.children.push(...v);}
+  append(...v){for(const x of v){x.parent=this;this.children.push(x);}}
   replaceChildren(...v){this.children=v;}
   get firstElementChild(){return this.children[0];}
   focus(){}
-  remove(){}
+  remove(){if(this.parent)this.parent.children=this.parent.children.filter(x=>x!==this);}
 }
 const settle=()=>new Promise(r=>setTimeout(r,5));
 function setup(){
   const nodes=new Map();
   const el=id=>{if(!nodes.has(id))nodes.set(id,new El());return nodes.get(id);};
   const document={getElementById:el,querySelector:()=>el('file-label'),createElement:()=>new El(),body:new El()};
-  const data={};let tab=null,doc=0,injected=false,lock=false,failAt=2,manualAt=0,autoAt=0,createCalls=0,failCreate=false,fast=false,fastCalls=0,addCalls=[],emptyAt=0,issues=[];
-  function navigate(url){doc++;injected=false;tab={id:1,windowId:2,url,status:'complete'};}
+  const data={};let tab=null,doc=0,lock=false,failAt=2,manualAt=0,autoAt=0,createCalls=0,failCreate=false,fast=false,fastCalls=0,addCalls=[],emptyAt=0,issues=[];
+  const tabs=new Map();let nextId=0,maxTabs=0;
+  function navigate(id,url){doc++;tab={id,windowId:2,url,status:'complete',doc,injected:false};tabs.set(id,tab);return tab;}
   const chrome={
     storage:{local:{
-      get:async k=>({[k]:structuredClone(data[k])}),
+      get:async k=>Object.fromEntries((Array.isArray(k)?k:[k]).map(key=>[key,structuredClone(data[key])])),
       set:async v=>{Object.assign(data,structuredClone(v));}
     }},
-    scripting:{executeScript:async()=>{injected=true;}},
+    scripting:{executeScript:async({target})=>{tabs.get(target.tabId).injected=true;}},
     windows:{update:async()=>{}},
     tabs:{
       getCurrent:async()=>({id:99}),
-      create:async opt=>{navigate(opt.url);return tab;},
-      update:async(id,opt)=>{if(opt.url)navigate(opt.url);return id===99?{id:99,windowId:2}:tab;},
-      reload:async()=>{navigate(tab.url);},
-      get:async()=>{if(!tab)throw Error('missing');return tab;},
+      create:async opt=>{const t=navigate(++nextId,opt.url);maxTabs=Math.max(maxTabs,tabs.size);return t;},
+      update:async(id,opt)=>{if(opt.url)navigate(id,opt.url);return id===99?{id:99,windowId:2}:tabs.get(id);},
+      reload:async id=>{navigate(id,tabs.get(id).url);},
+      remove:async id=>{tabs.delete(id);},
+      get:async id=>{if(!tabs.has(id))throw Error('missing');return tabs.get(id);},
       sendMessage:async(id,m)=>{
-        if(!injected)throw Error('No receiving end');
-        if(m.action==='ping')return {ok:true,href:tab.url,documentId:String(doc)};
+        const tab=tabs.get(id);if(!tab?.injected)throw Error('No receiving end');
+        if(m.action==='ping')return {ok:true,href:tab.url,documentId:String(tab.doc)};
         if(m.action==='check'||m.action==='cancel')return {ok:true};
         if(m.action==='search_fast'){
           if(!fast)return {ok:true,status:'fallback'};
@@ -46,6 +48,7 @@ function setup(){
           return {ok:true,status:'fast',candidates:[{artist:'Artist '+num,title:'Song '+num,url:'https://soundcloud.com/artist-'+num+'/song-'+num}]};
         }
         if(m.action==='search'){
+          assert.equal(tab.url,m.expected,'Search must use matching tab');
           const q=new URL(m.expected).searchParams.get('q');
           const num=q.match(/Artist (\d+)/)[1];
           if(issues.includes(Number(num)))return {ok:false,code:'SEARCH_TIMEOUT',error:'search timeout'};
@@ -54,6 +57,7 @@ function setup(){
         }
         if(m.action==='create'){createCalls++;if(failCreate)return {ok:false,error:'connection lost after Save'};autoAt=0;return {ok:true,status:'creation_submitted'};}
         if(m.action==='add'){
+          assert.equal(tab.url,m.expected,'Add must happen on the same tab as its search results');
           const num=Number(m.trackUrl.match(/song-(\d+)/)[1]);addCalls.push(num);
           if(failAt===num){failAt=0;return {ok:false,error:'browser error'};}
           if(autoAt===num)return {ok:true,status:'create_ready'};
@@ -73,11 +77,11 @@ function setup(){
   vm.runInContext(code,ctx);
   function invoke(id,event='click'){return el(id).handlers[event]?.({});}
   return {el,invoke,data,addCalls,get project(){return data['project:'+data.lastProject];},
-    get tab(){return tab;},setManual:n=>manualAt=n,setFail:n=>failAt=n,setAuto:n=>autoAt=n,setFailCreate:v=>failCreate=v,get createCalls(){return createCalls;},setFast:v=>fast=v,setEmpty:n=>emptyAt=n,setIssues:v=>issues=v,get fastCalls(){return fastCalls;},get docs(){return doc;}};
+    get tab(){return tab;},setManual:n=>manualAt=n,setFail:n=>failAt=n,setAuto:n=>autoAt=n,setFailCreate:v=>failCreate=v,get createCalls(){return createCalls;},setFast:v=>fast=v,setEmpty:n=>emptyAt=n,setIssues:v=>issues=v,get fastCalls(){return fastCalls;},get docs(){return doc;},get maxTabs(){return maxTabs;},get openTabs(){return tabs.size;}};
 }
-async function load(f){
+async function load(f,count=7){
   await settle();
-  f.el('paste').value=Array.from({length:7},(_,i)=>'Artist '+(i+1)+' — Song '+(i+1)).join('\n');
+  f.el('paste').value=Array.from({length:count},(_,i)=>'Artist '+(i+1)+' — Song '+(i+1)).join('\n');
   f.invoke('loadText');for(let i=0;i<100&&!f.project;i++)await settle();
   assert.ok(f.project);
 }
@@ -126,14 +130,25 @@ test('uncertain Save recorded before submission; resume does not create twice',a
   assert.equal(f.createCalls,1);
 });
 
-test('successful fast search keeps the same working document for following tracks',async()=>{
-  const f=setup();await load(f);f.setFail(0);f.setFast(true);
-  await f.invoke('test');
-  assert.equal(C.counts(f.project).added,5);
-  assert.equal(f.fastCalls,4);
-  assert.equal(f.docs,2);
+test('500 tracks with 3 tabs, no extra navigation per add, no remaining worker tabs',async()=>{
+  const f=setup();await load(f,500);f.setFail(0);
+  await f.invoke('all');
+  assert.equal(C.counts(f.project).added,500);
+  assert.equal(f.el('added').textContent,'500');
+  assert.equal(f.maxTabs,3);
+  assert.equal(f.openTabs,0);
+  assert.equal(f.docs,503);
+  assert.equal(new Set(f.addCalls).size,500);
 });
-
+test('one tab mode and invalid selection',async()=>{
+  const f=setup();await load(f);f.setFail(0);
+  f.el('searchTabs').value='1';await f.invoke('searchTabs','change');
+  f.el('searchTabs').value='15';await f.invoke('searchTabs','change');
+  assert.equal(f.el('searchTabs').value,'1');
+  await f.invoke('all');
+  assert.equal(f.maxTabs,1);
+  assert.equal(C.counts(f.project).added,7);
+});
 test('not-found track is skipped; all remaining tracks continue',async()=>{
   const f=setup();await load(f);f.setFail(0);f.setFast(true);f.setEmpty(2);
   await f.invoke('all');
