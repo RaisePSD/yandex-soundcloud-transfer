@@ -291,7 +291,7 @@ async function searchOnTab(tabId,expected){
   await readyTab(tabId,expected);
   return sendToTab(tabId,'search',{expected},30000);
 }
-async function searchPool(indexes){
+async function searchPool(indexes,onResult=null){
   const todo=indexes.filter(i=>!project.overrides[i]);
   const results=new Map();
   if(!todo.length)return results;
@@ -303,7 +303,8 @@ async function searchPool(indexes){
       const tab=await chrome.tabs.create({url:HOME,active:false});
       tabs.push(tab.id);
     }
-    await Promise.all(tabs.map(id=>readyTab(id,HOME)));
+    status('Поисковые вкладки готовы. Ищу совпадения и сразу добавляю найденное…');
+    await Promise.all(tabs.map(async(id,n)=>{await readyTab(id,HOME);log('Поисковая вкладка '+(n+1)+' готова.','success');}));
     let cursor=0;
     await Promise.all(tabs.map(async(tabId)=>{
       while(true){
@@ -312,12 +313,16 @@ async function searchPool(indexes){
         if(position>=todo.length)return;
         const index=todo[position],track=project.tracks[index];
         try{
+          log('  Поиск ['+(index+1)+'/'+project.tracks.length+'] '+track.artist+' — '+track.title,'dim');
           const result=await searchOnTab(tabId,C.searchUrl(track));
           results.set(index,result);
+          if(onResult)await onResult(index,result);
         }catch(error){
           if(error.code==='STOP'){stopRequested=true;throw error;}
-          results.set(index,{error:String(error.message||error)});
-          log('  Поиск пропущен ['+(index+1)+']: '+String(error.message||error),'dim');
+          const failed={error:String(error.message||error)};
+          results.set(index,failed);
+          log('  Поиск пропущен ['+(index+1)+']: '+String(error.message||error),'error');
+          if(onResult)await onResult(index,failed);
         }
       }
     }));
@@ -526,19 +531,27 @@ async function run(mode,forcedIndexes=null){
       status('Открываю рабочую вкладку SoundCloud…');
       log('Начинаю обработку: '+list.length+' треков. Не закрывай вкладку расширения.');
       await persist();await prepare();
-      const presearched=await searchPool(list);
-      status('Поиск завершён. Добавляю найденные треки…');
-      log('Поиск завершён. Начинаю добавление в плейлисты.','success');
       let done=0,streak=0;const recent=[];
-      for(const i of list){
-        checkStop();status('Добавление '+(done+1)+' из '+list.length);
-        const outcome=await doTrack(i,presearched.get(i));done++;render();
-        const failed=outcome==='skipped_error';
-        streak=failed?streak+1:0;recent.push(failed?1:0);if(recent.length>10)recent.shift();
-        if(streak>=3||recent.reduce((a,b)=>a+b,0)>=5)throw Error('Слишком много ошибок загрузки подряд. Останавливаю перенос: проверь сайт и соединение.');
-        // Search is already complete; keep the write queue serialized.
-        checkStop();await pause(120);
-      }
+      let addQueue=Promise.resolve();
+      const enqueueAdd=(index,result)=> {
+        addQueue=addQueue.then(async()=>{
+          checkStop();
+          status('Добавляю трек '+(done+1)+' из '+list.length+' · найдено '+(done+1));
+          const outcome=await doTrack(index,result);
+          done++;render();
+          const failed=outcome==='skipped_error';
+          streak=failed?streak+1:0;recent.push(failed?1:0);if(recent.length>10)recent.shift();
+          if(streak>=3||recent.reduce((a,b)=>a+b,0)>=5)throw Error('Слишком много ошибок загрузки подряд. Останавливаю перенос: проверь сайт и соединение.');
+          checkStop();await pause(120);
+        });
+        return addQueue;
+      };
+      // Search results are consumed as soon as each worker finds them.
+      // All playlist writes stay serialized in the single authenticated work tab.
+      const workers=searchPool(list,enqueueAdd);
+      for(const i of list.filter(index=>Boolean(project.overrides[index])))enqueueAdd(i,null);
+      await workers;
+      await addQueue;
       status('Партия завершена');log('Партия завершена. Проверь плейлисты SoundCloud.','success');await persist();
     });
   }catch(error){
