@@ -6,7 +6,7 @@ const HOME=C.BASE+'/you/sets';
 const SCOPE='sc-transfer-v1';
 const LOCK='soundcloud-transfer-dashboard-v1';
 let project=null,running=false,stopRequested=false,workingTab=null,dashboardTab=null,token=null,manualResolve=null;
-let logs=[],shownReview=25,fastFailures=0,fastAnnounced=false;
+let logs=[],shownReview=25,fastFailures=0,fastAnnounced=false,searchTabCount=5;
 const reviewDone=Object.create(null);
 const pause=ms=>new Promise(r=>setTimeout(r,ms));
 function log(message,kind=''){
@@ -57,6 +57,7 @@ function render(){
     $('progress').max=1;$('progress').value=0;
   }
   for(const id of ['test','all','retry'])$(id).disabled=running||!p;
+  $('searchTabs').disabled=running;
   for(const id of ['report','unresolved','backup'])$(id).disabled=!p;
   $('stop').disabled=!running||stopRequested;
   $('focusTab').disabled=workingTab===null;
@@ -306,7 +307,7 @@ async function searchPool(indexes,onResult=null){
   const todo=indexes.filter(i=>!project.overrides[i]);
   const results=new Map();
   if(!todo.length)return results;
-  const count=Math.min(5,todo.length),tabs=[];
+  const count=Math.min(searchTabCount,todo.length),tabs=[];
   log('Параллельный поиск: '+count+' вкладок, '+todo.length+' треков.','success');
   try{
     for(let n=0;n<count;n++){
@@ -593,6 +594,13 @@ $('loadText').addEventListener('click',()=>{try{loadParsed(C.parseList($('paste'
 $('export').addEventListener('click',()=>chrome.tabs.create({url:'https://ymusicexport.com/ru',active:true}).catch(fail));
 $('openLibrary').addEventListener('click',()=>chrome.tabs.create({url:HOME,active:true}).catch(fail));
 $('test').addEventListener('click',()=>run('test'));$('all').addEventListener('click',()=>run('all'));$('retry').addEventListener('click',()=>run('retry'));
+$('searchTabs').addEventListener('change',async()=>{
+  const value=Number($('searchTabs').value);
+  if(!Number.isInteger(value)||value<1||value>5){$('searchTabs').value=String(searchTabCount);return;}
+  searchTabCount=value;
+  await chrome.storage.local.set({searchTabCount});
+  log('Количество поисковых вкладок: '+searchTabCount+'.','dim');
+});
 $('stop').addEventListener('click',stop);
 $('addFirstReview').addEventListener('click',()=>addFirstReview().catch(fail));
 $('focusTab').addEventListener('click',()=>focus(workingTab));$('goTab').addEventListener('click',()=>focus(workingTab));
@@ -608,7 +616,9 @@ chrome.tabs.onRemoved.addListener(tabId=>{if(tabId===workingTab){workingTab=null
 (async()=>{
   try{
     dashboardTab=(await chrome.tabs.getCurrent())?.id??null;
-    const {lastProject}=await chrome.storage.local.get('lastProject');
+    const {lastProject,searchTabCount:storedSearchTabs}=await chrome.storage.local.get(['lastProject','searchTabCount']);
+    searchTabCount=Number.isInteger(storedSearchTabs)&&storedSearchTabs>=1&&storedSearchTabs<=5?storedSearchTabs:5;
+    $('searchTabs').value=String(searchTabCount);
     if(lastProject){project=await readProject(lastProject);if(project){logs=[];for(const item of project.logs||[])log(item.message,item.kind);log('Сохранённый список восстановлен.');status('Можно продолжить перенос');}}
     if(!project)log('Готово. Выбери TXT / CSV или вставь список.');
     render();
