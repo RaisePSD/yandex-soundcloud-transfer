@@ -81,8 +81,8 @@ function isExplicitNoResults(){
   // line breaks into innerText. Inspect both rendered text and textContent,
   // normalize apostrophes/whitespace, then match the known empty-state phrase.
   const raw=[document.body?.innerText||'',document.body?.textContent||''].join(' ');
-  const body=raw.replace(/[’ʼ]/g,"'").replace(/[“”]/g,'"').replace(/\\u00a0/g,' ').replace(/\\s+/g,' ').trim();
-  return /sorry\\s*,?\\s*we\\s+did(?:n't| not)\\s+find\\s+any\\s+results(?:\\s+for)?|we\\s+could(?:n't| not)\\s+find\\s+(?:any\\s+)?(?:tracks|results)|no\\s+(?:tracks|results|matches)\\s*(?:found)?|found\\s+0\\s+tracks|nothing\\s+found|ничего\\s+не\\s+найдено|найдено\\s+0\\s+трек/i.test(body);
+  const body=raw.replace(/[’ʼ]/g,"'").replace(/[“”]/g,'"').replace(/\u00a0/g,' ').replace(/\s+/g,' ').trim();
+  return /sorry\s*,?\s*we\s+did(?:n't| not)\s+find\s+any\s+results(?:\s+for)?|we\s+could(?:n't| not)\s+find\s+(?:any\s+)?(?:tracks|results)|no\s+(?:tracks|results|matches)\s*(?:found)?|found\s+0\s+tracks|nothing\s+found|ничего\s+не\s+найдено|найдено\s+0\s+трек/i.test(body);
 }
 async function getSearchResults(expected){
   if(!C.samePage(location.href,expected))throw Error('Открылась другая страница, поиск остановлен.');
