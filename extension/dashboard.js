@@ -6,7 +6,7 @@ const HOME=C.BASE+'/you/sets';
 const SCOPE='sc-transfer-v1';
 const LOCK='soundcloud-transfer-dashboard-v1';
 let project=null,running=false,stopRequested=false,workingTab=null,dashboardTab=null,token=null,manualResolve=null;
-let logs=[],shownReview=25,searchTabCount=3;
+let logs=[],shownReview=25,searchTabCount=5,importing=false,importTab=null,importCancelled=false;
 const runTabs=new Set();
 const reviewDone=Object.create(null);
 const pause=ms=>new Promise(r=>setTimeout(r,ms));
@@ -57,43 +57,52 @@ function render(){
     for(const k of ['total','added','review','pending'])$(k).textContent='0';
     $('progress').max=1;$('progress').value=0;
   }
-  for(const id of ['test','all','retry'])$(id).disabled=running||!p;
-  $('searchTabs').disabled=running;
+  for(const id of ['test','all','retry'])$(id).disabled=running||importing||!p;
+  $('searchTabs').disabled=running||importing;
   for(const id of ['report','unresolved','backup'])$(id).disabled=!p;
-  $('stop').disabled=!running||stopRequested;
+  $('stop').disabled=(!running&&!importing)||stopRequested||importCancelled;
   $('focusTab').disabled=workingTab===null;
-  $('file').disabled=running;
-  document.querySelector('label[for="file"]').classList.toggle('disabled',running);
-  for(const id of ['pasteToggle','loadText','export'])$(id).disabled=running;
-  $('paste').disabled=running;
+  $('file').disabled=running||importing;
+  document.querySelector('label[for="file"]').classList.toggle('disabled',running||importing);
+  for(const id of ['pasteToggle','loadText','export','yandexUrl','openYandex'])$(id).disabled=running||importing;
+  $('paste').disabled=running||importing;
   renderReview();
 }
 function renderReview(){
   const root=$('reviewList');root.replaceChildren();
   if(!project){$('reviewPanel').hidden=true;return;}
   const indexes=[...new Set([
-    ...Object.keys(project.items).map(Number).filter(i=>['review','missing','error'].includes(project.items[i]?.status)),
+    ...Object.keys(project.items).map(Number).filter(i=>['review','missing','error','added'].includes(project.items[i]?.status)),
     ...Object.keys(reviewDone).map(Number)
-  ])].sort((a,b)=>a-b);
+  ])].sort((a,b)=>Number(project.items[a]?.status==='added')-Number(project.items[b]?.status==='added')||(C.matchPercent(project.items[a]?.match)??100)-(C.matchPercent(project.items[b]?.match)??100)||a-b);
   $('reviewPanel').hidden=!indexes.length;
   for(const i of indexes.slice(0,shownReview)){
     const tr=project.tracks[i];if(!tr)continue;
     const item=project.items[i]||{},doneState=reviewDone[i],box=document.createElement('div');
     box.className='review-item'+(doneState?' review-item-done':'');
     const title=document.createElement('h3');title.textContent=(i+1)+'. '+tr.artist+' — '+tr.title;box.append(title);
-    const note=document.createElement('div');note.className='note';note.textContent=project.overrides[i]?'Выбрано вручную: '+project.overrides[i]:item.note||item.status;box.append(note);
+    const note=document.createElement('div');note.className='note';note.textContent=item.note||item.status;box.append(note);
+    if(item.status==='added'){
+      const percent=C.matchPercent(item.match),badge=document.createElement('span');
+      badge.className='match-badge '+(percent!==null&&percent<70?'uncertain':'');
+      badge.textContent=percent===null?'Вручную / прежняя версия':percent+'% · добавлено';
+      box.append(badge);
+      const url=C.canonicalTrackUrl(item.match?.url);
+      if(url){const a=document.createElement('a');a.className='match-link';a.href=url;a.target='_blank';a.rel='noopener noreferrer';a.textContent=(item.match.artist+' — '+item.match.title).replace(/^ — $/,'Открыть добавленный трек');box.append(a);}
+      root.append(box);continue;
+    }
     for(const candidate of (item.alternatives||[]).slice(0,3)){
       const url=C.canonicalTrackUrl(candidate.url);if(!url)continue;
       const row=document.createElement('div');row.className='candidate';
       const link=document.createElement('a');link.href=url;link.target='_blank';link.rel='noopener noreferrer';
-      link.textContent=candidate.artist+' — '+candidate.title+(typeof candidate.score==='number'?' ('+Math.round(candidate.score*100)+'%)':'');
-      const choose=document.createElement('button');choose.className='secondary';choose.textContent='Выбрать';choose.disabled=running||Boolean(doneState);
+      link.textContent=candidate.artist+' — '+candidate.title+(typeof candidate.score==='number'?' ('+C.matchPercent(candidate)+'%)':'');
+      const choose=document.createElement('button');choose.className='secondary';choose.textContent='Выбрать';choose.disabled=running||importing||Boolean(doneState)||!C.autoMatch([candidate]);
       choose.addEventListener('click',()=>chooseAndAdd(i,url));
       row.append(link,choose);box.append(row);
     }
     const row=document.createElement('div');row.className='override-row';
-    const input=document.createElement('input');input.type='url';input.placeholder='Ссылка на точную запись SoundCloud';input.disabled=running||Boolean(doneState);
-    const btn=document.createElement('button');btn.className='secondary';btn.textContent='Подтвердить URL';btn.disabled=running||Boolean(doneState);
+    const input=document.createElement('input');input.type='url';input.placeholder='Ссылка на точную запись SoundCloud';input.disabled=running||importing||Boolean(doneState);
+    const btn=document.createElement('button');btn.className='secondary';btn.textContent='Подтвердить URL';btn.disabled=running||importing||Boolean(doneState);
     btn.addEventListener('click',()=>setOverride(i,input.value).catch(fail));row.append(input,btn);box.append(row);
     if(doneState){
       const overlay=document.createElement('div');overlay.className='review-done-overlay';
@@ -102,13 +111,13 @@ function renderReview(){
     }
     root.append(box);
   }
-  const firstCount=Object.keys(project.items).map(Number).filter(i=>project.items[i]?.status==='review'&&C.canonicalTrackUrl(project.items[i]?.alternatives?.[0]?.url)).length;
-  $('addFirstReview').disabled=running||firstCount===0;
-  $('addFirstReview').textContent='Добавить первые совпадения в списки ('+firstCount+')';
+  const firstCount=Object.keys(project.items).map(Number).filter(i=>project.items[i]?.status==='review'&&C.autoMatch(project.items[i]?.alternatives||[])).length;
+  $('addFirstReview').disabled=running||importing||firstCount===0;
+  $('addFirstReview').textContent='Повторить подходящие совпадения ('+firstCount+')';
   $('moreReview').hidden=indexes.length<=shownReview;
 }
 async function chooseAndAdd(index,url){
-  if(running)return;
+  if(running||importing)return;
   const canonical=C.canonicalTrackUrl(url,true);
   if(!canonical)throw Error('Нужна точная ссылка на одну существующую запись SoundCloud.');
   if(reviewDone[index])return;
@@ -138,36 +147,24 @@ async function chooseAndAdd(index,url){
 }
 async function setOverride(index,url){
   const canonical=C.canonicalTrackUrl(url,true);if(!canonical)throw Error('Нужна точная ссылка на одну существующую запись SoundCloud.');
-  if(running)throw Error('Сначала останови перенос.');
+  if(running||importing)throw Error('Сначала останови перенос или импорт.');
   await withLock(async()=>{
     project=await readProject(project.id)||project;
+    const candidate=project.items[index]?.alternatives?.find(x=>x.url===canonical);
+    if(candidate&&Number.isFinite(candidate.score)&&candidate.score<.30)throw Error('Совпадение ниже 30% — не добавляется.');
     project.overrides[index]=canonical;
     log('Выбрано вручную: '+(index+1)+'. '+project.tracks[index].artist+' — '+project.tracks[index].title);
     await persist();render();status('Нажми «Повторить пропуски»');
   });
 }
 async function addFirstReview(){
-  if(running||!project)return;
-  const indexes=Object.keys(project.items).map(Number).filter(i=>{
-    const item=project.items[i];
-    return item?.status==='review'&&C.canonicalTrackUrl(item.alternatives?.[0]?.url);
-  }).sort((a,b)=>a-b);
-  if(!indexes.length){status('Нет совпадений для автоматического добавления');return;}
-  const ok=confirm('Будут добавлены первые предложенные SoundCloud совпадения для '+indexes.length+' треков. Некоторые версии могут оказаться неверными (ремикс, live или другая запись). Продолжить?');
-  if(!ok)return;
-  await withLock(async()=>{
-    project=await readProject(project.id)||project;
-    for(const i of indexes){
-      const url=C.canonicalTrackUrl(project.items[i]?.alternatives?.[0]?.url);
-      if(url)project.overrides[i]=url;
-    }
-    log('Подтверждены первые результаты для '+indexes.length+' треков. Запускаю добавление.','dim');
-    await persist();render();
-  });
+  if(running||importing||!project)return;
+  const indexes=Object.keys(project.items).map(Number).filter(i=>project.items[i]?.status==='review'&&C.autoMatch(project.items[i].alternatives||[]));
+  if(!indexes.length){status('Нет совпадений от 30%');return;}
   await run('selected',indexes);
 }
 async function loadParsed(parsed,source){
-  if(running)return;
+  if(running||importing)return;
   await withLock(async()=>{
     const id=await hashTracks(parsed.tracks);
     const old=await readProject(id);
@@ -198,7 +195,7 @@ async function importBackup(data){
     if(it&&['pending','inflight','added','review','missing','error'].includes(it.status)){
       const cleanCandidate=c=>{
         const url=C.canonicalTrackUrl(c?.url);if(!url)return null;
-        return {url,artist:String(c.artist||'').slice(0,500),title:String(c.title||'').slice(0,500),score:Number.isFinite(c.score)?Math.max(0,Math.min(1,c.score)):0};
+        return {url,artist:String(c.artist||'').slice(0,500),title:String(c.title||'').slice(0,500),score:Number.isFinite(c.score)?Math.max(0,Math.min(1,c.score)):null};
       };
       items[i]={status:it.status,note:String(it.note||'').slice(0,800),match:cleanCandidate(it.match),alternatives:(Array.isArray(it.alternatives)?it.alternatives:[]).slice(0,3).map(cleanCandidate).filter(Boolean)};
       if(items[i].status==='added'&&!items[i].match)items[i].status='error';
@@ -215,7 +212,7 @@ async function importBackup(data){
   });
 }
 async function loadFile(file){
-  if(!file||running)return;
+  if(!file||running||importing)return;
   if(file.size>5*1024*1024)throw Error('Файл больше 5 МБ.');
   const raw=C.decodeFile(await file.arrayBuffer());
   if(file.name.toLowerCase().endsWith('.json'))return importBackup(JSON.parse(raw));
@@ -372,7 +369,8 @@ async function doTrack(index,presearched=null){
     if(override){
       const url=C.canonicalTrackUrl(override,true);
       if(!url)throw Error('Некорректная подтверждённая ссылка.');
-      match={url,artist:'',title:'',manual:true};
+      match=ranked.find(x=>x.url===url)||{url,artist:'',title:'',manual:true};
+      if(Number.isFinite(match.score)&&match.score<.30){project.items[index]={status:'review',alternatives:ranked,note:'Ниже 30% — не добавлено'};delete project.overrides[index];await persist();return 'normal';}
       expected=url;fromSearch=false;await go(expected);
     }else{
       if(presearched?.error)throw presearched.error;
@@ -388,8 +386,8 @@ async function doTrack(index,presearched=null){
       }
     }
     if(!match){
-      project.items[index]={status:ranked.length?'review':'missing',alternatives:ranked.slice(0,3),note:ranked.length?'Совпадение недостаточно надёжно':'Нет результатов'};
-      log(ranked.length?'  Пропуск: нужна ручная проверка.':'  Не найдено — пропускаю и продолжаю.','dim');
+      project.items[index]={status:ranked.length?'review':'missing',alternatives:ranked.slice(0,3),note:ranked.length?'Лучшее совпадение '+C.matchPercent(ranked[0])+'% — ниже 30%':'Нет результатов'};
+      log(ranked.length?'  Пропуск: '+C.matchPercent(ranked[0])+'% (<30%).':'  Не найдено — пропускаю и продолжаю.','dim');
       await persist();return 'normal';
     }
     // Persist uncertain state before any write to the user's account.
@@ -430,11 +428,11 @@ async function doTrack(index,presearched=null){
       }
     }
     if(!['added','already'].includes(answer.status))throw Error('Сайт не подтвердил добавление.');
-    project.items[index]={status:'added',match,alternatives:ranked.slice(0,3),note:answer.status==='already'?'Уже был в плейлисте':'Добавление подтверждено интерфейсом'};
+    project.items[index]={status:'added',match,alternatives:ranked.slice(0,3),note:(answer.status==='already'?'Уже был в плейлисте':'Добавление подтверждено')+(C.matchPercent(match)===null?' · ручная ссылка':' · '+C.matchPercent(match)+'% сходства')};
     project.creationAttempts ||= {};
     project.creationAttempts[playlist]='confirmed';
     await persist();
-    log('  ✓ '+playlist+(answer.status==='already'?' (уже был)':''),'success');
+    log('  ✓ '+(match.artist&&match.title?match.artist+' — '+match.title:match.url)+' · '+(C.matchPercent(match)===null?'вручную':C.matchPercent(match)+'%')+(answer.status==='already'?' (уже был)':''),'success');
     return 'normal';
   }catch(error){
     // Known per-track failures happen before any playlist write. Mark this
@@ -452,7 +450,7 @@ async function doTrack(index,presearched=null){
   }
 }
 async function run(mode,forcedIndexes=null){
-  if(running||!project)return;
+  if(running||importing||!project)return;
   running=true;stopRequested=false;
   try{
     token=crypto.randomUUID();render();
@@ -516,9 +514,122 @@ async function cancelTabs(){
   await Promise.allSettled([...runTabs].map(id=>chrome.tabs.sendMessage(id,{scope:SCOPE,token,action:'cancel'},{frameId:0})));
 }
 async function stop(){
+  if(importing){importCancelled=true;render();status('Останавливаю импорт…');return;}
   if(!running)return;
   stopRequested=true;render();status('Остановка после текущего действия…');finishManual(false);
   await cancelTabs();
+}
+// Runs in the opened Yandex Music page's isolated extension world. Only visible metadata.
+function yandexStep(expected,reset=false){
+  const u=new URL(location.href);
+  if(u.origin+u.pathname.replace(/\/$/,'')!==expected)return {error:'Открылась другая страница. Войди в Яндекс Музыку и скопируй точную ссылку на плейлист.'};
+  const page=document.querySelector('main,[role="main"]')||document.body;
+  const body=(page?.innerText||'').slice(0,4000);
+  if(/captcha|подтвердите, что вы не робот|слишком много запросов|access denied/i.test(body))return {error:'Яндекс Музыка ограничила доступ. Открой сайт вручную.'};
+  const rowSelector='[class*="CommonTrack_root"],[class*="TrackCard_root"],[data-test-id="TRACK"],[data-testid="track-row"],.d-track';
+  const allRows=[...page.querySelectorAll(rowSelector)].filter(r=>!r.closest('aside,header,footer,[class*="PlayerBar"]'));
+  const rows=allRows.filter(r=>!r.querySelector(rowSelector));
+  const clean=s=>String(s||'').replace(/\s+/g,' ').trim();
+  const values=[];
+  for(const row of rows){
+    const t=row.querySelector('[class*="Meta_title__"],[data-test-id="TRACK_TITLE"],[class*="TrackCard_title"],.d-track__title');
+    const version=row.querySelector('[class*="Meta_version__"]');
+    const link=row.querySelector('a[href*="/track/"]');
+    const title=clean(t?.textContent||link?.textContent);
+    let artistNodes=[...row.querySelectorAll('a[href*="/artist/"]')];
+    if(!artistNodes.length)artistNodes=[...row.querySelectorAll('[class*="Meta_artistCaption__"],.d-track__artists a')];
+    let artist=clean([...new Set(artistNodes.map(x=>clean(x.textContent)).filter(Boolean))].join(', '));
+    if(!artist)artist=clean(row.querySelector('[class*="Meta_artists__"],.d-track__artists')?.textContent);
+    if(title&&artist&&title.length<=500&&artist.length<=500){
+      const suffix=clean(version?.textContent);
+      values.push({artist,title:suffix&&!title.includes(suffix)?title+' '+suffix:title});
+    }
+  }
+  let scroller=null;
+  for(let n=rows[0]?.parentElement;n;n=n.parentElement){
+    if(n.clientHeight>50&&n.scrollHeight>n.clientHeight+3&&/auto|scroll|overlay/.test(getComputedStyle(n).overflowY)){scroller=n;break;}
+  }
+  if(!scroller)scroller=document.scrollingElement||document.documentElement;
+  const height=scroller.scrollHeight,viewport=scroller.clientHeight,top=scroller.scrollTop;
+  const max=Math.max(0,height-viewport);
+  let advertised=null;
+  for(const n of page.querySelectorAll('[class*="PlaylistPage"] [class*="count"],[class*="PlaylistHeader"],[class*="PlaylistPageHeader"],[class*="PlaylistMeta"],[data-test-id="PLAYLIST_TRACKS_COUNT"],[class*="PlaylistPage"] h1,[class*="PlaylistPage"] h2')){
+    const m=clean(n.textContent).match(/(?:^|\s)(\d[\d\s\u00a0\u202f]*)\s+(?:трек(?:а|ов)?|tracks?)(?:\s|$|[·,])/i);
+    if(m){const count=Number(m[1].replace(/\s/g,''));if(count>0&&count<=10000){advertised=count;break;}}
+  }
+  if(reset){scroller.scrollTop=0;return {rows:[],ready:rows.length>0,advertised,top:0,height,end:false};}
+  if(!rows.length)return {rows:[],ready:false,advertised,top,height,end:false};
+  const end=top>=max-4;
+  if(!end)scroller.scrollTop=Math.min(max,top+Math.max(100,Math.floor(viewport*0.68)));
+  return {rows:values,ready:true,advertised,top,height,end,unreadable:rows.length-values.length};
+}
+async function importYandex(){
+  if(running||importing)return;
+  const expected=C.yandexUrl($('yandexUrl').value);
+  if(!expected)throw Error('Вставь прямую HTTPS-ссылку на плейлист, «Мне нравится» или альбом Яндекс Музыки.');
+  importing=true;importCancelled=false;render();status('Открываю Яндекс Музыку…');
+  const found=new Map();let advertised=null,complete=false,stuck=0,last='',unreadable=false;
+  try{
+    const tab=await chrome.tabs.create({url:expected,active:true});importTab=tab.id;
+    const start=Date.now();
+    const check=()=>{if(importCancelled)throw Error('Импорт отменён.');};
+    const step=async(reset)=>{
+      check();
+      const t=await chrome.tabs.get(importTab);
+      if(t.status!=='complete')return null;
+      if(C.yandexUrl(t.url)!==expected)throw Error('Яндекс открыл другую страницу. Войди вручную и вставь ссылку на нужный список.');
+      const [r]=await chrome.scripting.executeScript({target:{tabId:importTab,frameIds:[0]},func:yandexStep,args:[expected,reset]});
+      check();
+      if(r?.result?.error)throw Error(r.result.error);
+      return r?.result||null;
+    };
+    let ready=false;
+    while(Date.now()-start<30000){
+      const r=await step(true);if(r?.ready){ready=true;advertised=r.advertised;break;}
+      await pause(450);
+    }
+    if(!ready)throw Error('Список треков не загрузился. Войди в Яндекс и проверь прямую ссылку.');
+    await pause(550);
+    let tail=0;
+    for(let i=0;i<1800;i++){
+      const r=await step(false);
+      if(!r?.ready){await pause(550);continue;}
+      advertised=r.advertised||advertised;
+      for(const row of r.rows){
+        const key=row.artist+'\u0000'+row.title;
+        if(!found.has(key))found.set(key,row);
+      }
+      if(r.unreadable)unreadable=true;
+      if(found.size>10000)throw Error('Лимит одного списка: 10 000 треков.');
+      const state=[r.top,r.height,found.size].join(':');
+      stuck=state===last?stuck+1:0;last=state;
+      tail=r.end&&stuck>0?tail+1:0;
+      status('Импорт: '+found.size+(advertised?' из '+advertised:'')+' треков');
+      $('importProgress').textContent='Найдено '+found.size+(advertised?' / '+advertised:'')+' · прокручиваю список';
+      if(tail>=4){complete=true;break;}
+      if(stuck>=12&&!r.end)throw Error('Прокрутка остановилась. Проверь страницу плейлиста.');
+      await pause(r.end?650:340);
+    }
+    check();
+    if(!found.size)throw Error('Не распознано ни одного трека.');
+    const parsed=C.normalizeTracks([...found.values()]);
+    await focus(dashboardTab);
+    const description='Собрано '+parsed.tracks.length+' уникальных треков'+(advertised?' (Яндекс показывает '+advertised+')':' (общее число на странице не распознано)')+'.';
+    if((!complete||unreadable||!advertised||advertised!==parsed.tracks.length)&&!confirm(description+' Не удалось подтвердить, что список полный. Использовать собранные записи?')){status('Импорт отменён — прежний список сохранён');return;}
+    importing=false;importCancelled=false;
+    await loadParsed(parsed,'Яндекс Музыка');
+    $('importProgress').textContent=description;
+    log(description,'success');
+    await persist();render();
+  }catch(error){
+    if(importCancelled){status('Импорт отменён — прежний список сохранён');$('importProgress').textContent='Импорт отменён';}
+    else throw error;
+  }finally{
+    const id=importTab;importTab=null;
+    if(id!==null)try{await chrome.tabs.remove(id);}catch(_){}
+    importing=false;importCancelled=false;render();
+    if(dashboardTab!==null)await focus(dashboardTab);
+  }
 }
 function download(name,data,type='text/plain;charset=utf-8'){
   const url=URL.createObjectURL(new Blob([data],{type})),a=document.createElement('a');
@@ -527,12 +638,13 @@ function download(name,data,type='text/plain;charset=utf-8'){
 $('file').addEventListener('change',()=>{const f=$('file').files[0];loadFile(f).catch(fail).finally(()=>{$('file').value='';});});
 $('pasteToggle').addEventListener('click',()=>{$('pasteBox').hidden=!$('pasteBox').hidden;if(!$('pasteBox').hidden)$('paste').focus();});
 $('loadText').addEventListener('click',()=>{try{loadParsed(C.parseList($('paste').value),'Вставленный список').then(()=>{$('pasteBox').hidden=true;}).catch(fail);}catch(e){fail(e);}});
-$('export').addEventListener('click',()=>chrome.tabs.create({url:'https://ymusicexport.com/ru',active:true}).catch(fail));
+$('export').addEventListener('click',()=>importYandex().catch(fail));
+$('openYandex').addEventListener('click',()=>chrome.tabs.create({url:'https://music.yandex.ru',active:true}).catch(fail));
 $('openLibrary').addEventListener('click',()=>chrome.tabs.create({url:HOME,active:true}).catch(fail));
 $('test').addEventListener('click',()=>run('test').catch(fail));$('all').addEventListener('click',()=>run('all').catch(fail));$('retry').addEventListener('click',()=>run('retry').catch(fail));
 $('searchTabs').addEventListener('change',async()=>{
   const value=Number($('searchTabs').value);
-  if(!Number.isInteger(value)||value<1||value>3){$('searchTabs').value=String(searchTabCount);return;}
+  if(!Number.isInteger(value)||value<1||value>5){$('searchTabs').value=String(searchTabCount);return;}
   searchTabCount=value;
   await chrome.storage.local.set({searchTabCount});
   log('Количество рабочих вкладок: '+searchTabCount+'.','dim');
@@ -547,13 +659,13 @@ $('unresolved').addEventListener('click',()=>{if(project)download('soundcloud-un
 $('backup').addEventListener('click',()=>{if(project)download('soundcloud-progress.json',JSON.stringify(project,null,2),'application/json');});
 $('saveLog').addEventListener('click',()=>download('soundcloud-log.txt',logs.map(l=>l.time+' '+l.message).join('\n')));
 $('moreReview').addEventListener('click',()=>{shownReview+=25;renderReview();});
-window.addEventListener('beforeunload',event=>{if(running){event.preventDefault();event.returnValue='';}});
+window.addEventListener('beforeunload',event=>{if(running||importing){event.preventDefault();event.returnValue='';}});
 chrome.tabs.onRemoved.addListener(tabId=>{if(runTabs.has(tabId)){runTabs.delete(tabId);if(tabId===workingTab)workingTab=null;if(running){stopRequested=true;finishManual(false);void cancelTabs();}render();}});
 (async()=>{
   try{
     dashboardTab=(await chrome.tabs.getCurrent())?.id??null;
     const {lastProject,searchTabCount:storedSearchTabs}=await chrome.storage.local.get(['lastProject','searchTabCount']);
-    searchTabCount=Number.isInteger(storedSearchTabs)&&storedSearchTabs>=1&&storedSearchTabs<=3?storedSearchTabs:3;
+    searchTabCount=Number.isInteger(storedSearchTabs)&&storedSearchTabs>=1&&storedSearchTabs<=5?storedSearchTabs:5;
     $('searchTabs').value=String(searchTabCount);
     if(lastProject){project=await readProject(lastProject);if(project){logs=[];for(const item of project.logs||[])log(item.message,item.kind);log('Сохранённый список восстановлен.');status('Можно продолжить перенос');}}
     if(!project)log('Готово. Выбери TXT / CSV или вставь список.');
