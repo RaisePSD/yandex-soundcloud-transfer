@@ -55,6 +55,8 @@ test('recognizes the exact SoundCloud empty-result wording from the report',()=>
   const text="Sorry we didn't find any results for “SELDEM Collapse”\nCheck the spelling, or try a different search.";
   assert.equal(C.noResults(text),true);
   assert.equal(C.noResults(text,'SELDEM Collapse'),true);
+  assert.equal(C.noResults('Sorry we didn’t find any\\nresults for “SELDEM Collapse”', 'SELDEM Collapse'),true);
+  assert.equal(C.noResults('Sorry we didn’t find any results\\nfor “SELDEM Collapse”', 'SELDEM Collapse'),true);
   assert.equal(C.noResults(text,'another song'),false);
   assert.equal(C.noResults('Sorry we didn’t find any results for “SELDEM Collapse”'),true);
   assert.equal(C.noResults('Ничего не найдено'),true);
