@@ -10,6 +10,21 @@ let logs=[],shownReview=25,searchTabCount=5,importing=false,importTab=null,impor
 const runTabs=new Set();
 const reviewDone=Object.create(null);
 const pause=ms=>new Promise(r=>setTimeout(r,ms));
+// Serialize only Chrome's short tab mutations, not page loads or searches.
+let tabEditTail=Promise.resolve();
+function editTab(operation,{cleanup=false}={}){
+  const task=tabEditTail.then(()=>C.retryTabEdit(operation,{
+    wait:pause,
+    beforeAttempt:()=>{if(!cleanup&&(stopRequested||importCancelled))throw Error('Остановлено пользователем.');},
+    onRetry:()=>{
+      log('Chrome временно заблокировал изменение вкладок. Жду и повторяю автоматически…','dim');
+      if(running||importing)status('Жду, пока Chrome освободит вкладки…');
+    },
+    attempts:cleanup?6:16
+  }));
+  tabEditTail=task.catch(()=>{});
+  return task;
+}
 function log(message,kind=''){
   const entry={time:new Date().toLocaleTimeString('ru-RU'),message:String(message),kind};
   logs.push(entry);
@@ -220,7 +235,7 @@ async function loadFile(file){
 }
 async function focus(id){
   if(id===null)return;
-  try{const tab=await chrome.tabs.update(id,{active:true});await chrome.windows.update(tab.windowId,{focused:true});}catch(_){}
+  try{const tab=await editTab(()=>chrome.tabs.update(id,{active:true}));await editTab(()=>chrome.windows.update(tab.windowId,{focused:true}));}catch(_){}
 }
 async function getWorking(){
   if(workingTab===null)throw Error('Рабочая вкладка не открыта.');
@@ -278,8 +293,8 @@ async function searchOnTab(tabId,expected){
   if(!C.isSoundCloud(before.url||before.pendingUrl))throw Error('Рабочая вкладка покинула SoundCloud.');
   let previousDoc=null;
   try{const old=await chrome.tabs.sendMessage(tabId,{scope:SCOPE,action:'ping',token},{frameId:0});previousDoc=old?.documentId??null;}catch(_){}
-  if(C.samePage(before.url,expected))await chrome.tabs.reload(tabId);
-  else await chrome.tabs.update(tabId,{url:expected});
+  if(C.samePage(before.url,expected))await editTab(async()=>{const t=await chrome.tabs.get(tabId);if(!C.samePage(t.url,expected))throw Error('Поисковая вкладка изменилась.');return chrome.tabs.reload(tabId);});
+  else await editTab(async()=>{const t=await chrome.tabs.get(tabId);if(!C.isSoundCloud(t.url||t.pendingUrl))throw Error('Поисковая вкладка покинула SoundCloud.');return chrome.tabs.update(tabId,{url:expected});});
   await readyTab(tabId,expected,previousDoc);
   return sendToTab(tabId,'search',{expected},45000);
 }
@@ -318,8 +333,8 @@ async function go(url){
   if(!C.isSoundCloud(before.url||before.pendingUrl))throw Error('Рабочая вкладка ушла с SoundCloud. Закрой её и начни продолжение.');
   let previousDoc=null;
   try{const old=await chrome.tabs.sendMessage(workingTab,{scope:SCOPE,action:'ping',token},{frameId:0});previousDoc=old?.documentId??null;}catch(_){}
-  if(C.samePage(before.url,url))await chrome.tabs.reload(workingTab);
-  else await chrome.tabs.update(workingTab,{url});
+  if(C.samePage(before.url,url))await editTab(async()=>{const t=await getWorking();if(!C.samePage(t.url,url))throw Error('Рабочая вкладка изменилась.');return chrome.tabs.reload(workingTab);});
+  else await editTab(async()=>{const t=await getWorking();if(!C.isSoundCloud(t.url||t.pendingUrl))throw Error('Рабочая вкладка покинула SoundCloud.');return chrome.tabs.update(workingTab,{url});});
   await pause(140);
   await ready(url,previousDoc);
 }
@@ -331,7 +346,7 @@ async function prepare(){
     }catch(_){workingTab=null;}
   }
   if(workingTab===null){
-    const t=await chrome.tabs.create({url:HOME,active:true});
+    const t=await editTab(()=>chrome.tabs.create({url:HOME,active:true}));
     workingTab=t.id;runTabs.add(t.id);render();await ready(HOME);
   }else{
     runTabs.add(workingTab);await focus(workingTab);await go(HOME);
@@ -467,7 +482,7 @@ async function run(mode,forcedIndexes=null){
       // changes on the exact tabs holding those results. No second page load.
       for(let n=1;n<count;n++){
         checkStop();
-        const tab=await chrome.tabs.create({url:HOME,active:false});
+        const tab=await editTab(()=>chrome.tabs.create({url:HOME,active:false}));
         runTabs.add(tab.id);tabs.push(tab.id);
       }
       log('Рабочих вкладок: '+tabs.length+'. Поиск параллельно, добавление без конфликтов.','success');
@@ -505,7 +520,8 @@ async function run(mode,forcedIndexes=null){
   }finally{
     finishManual(false);
     const close=[...runTabs];runTabs.clear();workingTab=null;
-    await Promise.allSettled(close.map(id=>chrome.tabs.remove(id)));
+    const cleanupResults=await Promise.allSettled(close.map(id=>editTab(()=>chrome.tabs.remove(id),{cleanup:true})));
+    if(cleanupResults.some(x=>x.status==='rejected'))log('Некоторые рабочие вкладки не удалось закрыть; можно закрыть их вручную.','dim');
     running=false;stopRequested=false;token=null;render();
     if(dashboardTab!==null)await focus(dashboardTab);
   }
@@ -570,7 +586,7 @@ async function importYandex(){
   importing=true;importCancelled=false;render();status('Открываю Яндекс Музыку…');
   const found=new Map();let advertised=null,complete=false,stuck=0,last='',unreadable=false;
   try{
-    const tab=await chrome.tabs.create({url:expected,active:true});importTab=tab.id;
+    const tab=await editTab(()=>chrome.tabs.create({url:expected,active:true}));importTab=tab.id;
     const start=Date.now();
     const check=()=>{if(importCancelled)throw Error('Импорт отменён.');};
     const step=async(reset)=>{
@@ -626,7 +642,7 @@ async function importYandex(){
     else throw error;
   }finally{
     const id=importTab;importTab=null;
-    if(id!==null)try{await chrome.tabs.remove(id);}catch(_){}
+    if(id!==null)try{await editTab(()=>chrome.tabs.remove(id),{cleanup:true});}catch(_){}
     importing=false;importCancelled=false;render();
     if(dashboardTab!==null)await focus(dashboardTab);
   }
@@ -639,8 +655,8 @@ $('file').addEventListener('change',()=>{const f=$('file').files[0];loadFile(f).
 $('pasteToggle').addEventListener('click',()=>{$('pasteBox').hidden=!$('pasteBox').hidden;if(!$('pasteBox').hidden)$('paste').focus();});
 $('loadText').addEventListener('click',()=>{try{loadParsed(C.parseList($('paste').value),'Вставленный список').then(()=>{$('pasteBox').hidden=true;}).catch(fail);}catch(e){fail(e);}});
 $('export').addEventListener('click',()=>importYandex().catch(fail));
-$('openYandex').addEventListener('click',()=>chrome.tabs.create({url:'https://music.yandex.ru',active:true}).catch(fail));
-$('openLibrary').addEventListener('click',()=>chrome.tabs.create({url:HOME,active:true}).catch(fail));
+$('openYandex').addEventListener('click',()=>editTab(()=>chrome.tabs.create({url:'https://music.yandex.ru',active:true})).catch(fail));
+$('openLibrary').addEventListener('click',()=>editTab(()=>chrome.tabs.create({url:HOME,active:true})).catch(fail));
 $('test').addEventListener('click',()=>run('test').catch(fail));$('all').addEventListener('click',()=>run('all').catch(fail));$('retry').addEventListener('click',()=>run('retry').catch(fail));
 $('searchTabs').addEventListener('change',async()=>{
   const value=Number($('searchTabs').value);
