@@ -89,6 +89,9 @@ function renderReview(){
     const btn=document.createElement('button');btn.className='secondary';btn.textContent='Подтвердить URL';btn.disabled=running;
     btn.addEventListener('click',()=>setOverride(i,input.value).catch(fail));row.append(input,btn);box.append(row);root.append(box);
   }
+  const firstCount=Object.keys(project.items).map(Number).filter(i=>project.items[i]?.status==='review'&&C.canonicalTrackUrl(project.items[i]?.alternatives?.[0]?.url)).length;
+  $('addFirstReview').disabled=running||firstCount===0;
+  $('addFirstReview').textContent='Добавить первые совпадения в списки ('+firstCount+')';
   $('moreReview').hidden=indexes.length<=shownReview;
 }
 async function setOverride(index,url){
@@ -100,6 +103,26 @@ async function setOverride(index,url){
     log('Выбрано вручную: '+(index+1)+'. '+project.tracks[index].artist+' — '+project.tracks[index].title);
     await persist();render();status('Нажми «Повторить пропуски»');
   });
+}
+async function addFirstReview(){
+  if(running||!project)return;
+  const indexes=Object.keys(project.items).map(Number).filter(i=>{
+    const item=project.items[i];
+    return item?.status==='review'&&C.canonicalTrackUrl(item.alternatives?.[0]?.url);
+  }).sort((a,b)=>a-b);
+  if(!indexes.length){status('Нет совпадений для автоматического добавления');return;}
+  const ok=confirm('Будут добавлены первые предложенные SoundCloud совпадения для '+indexes.length+' треков. Некоторые версии могут оказаться неверными (ремикс, live или другая запись). Продолжить?');
+  if(!ok)return;
+  await withLock(async()=>{
+    project=await readProject(project.id)||project;
+    for(const i of indexes){
+      const url=C.canonicalTrackUrl(project.items[i]?.alternatives?.[0]?.url);
+      if(url)project.overrides[i]=url;
+    }
+    log('Подтверждены первые результаты для '+indexes.length+' треков. Запускаю добавление.','dim');
+    await persist();render();
+  });
+  await run('selected',indexes);
 }
 async function loadParsed(parsed,source){
   if(running)return;
@@ -177,6 +200,91 @@ async function send(action,data={},timeout=62000){
     if(!reply?.ok){const error=Error(reply?.error||'Рабочая вкладка не ответила.');error.code=reply?.code||'STOP';throw error;}
     return reply;
   }finally{clearTimeout(timer);}
+}
+async function sendToTab(tabId,action,data={},timeout=30000){
+  checkStop();
+  const tab=await chrome.tabs.get(tabId);
+  if(!C.isSoundCloud(tab.url||tab.pendingUrl))throw Error('Поисковая вкладка покинула SoundCloud.');
+  const request=chrome.tabs.sendMessage(tabId,{scope:SCOPE,token,action,...data},{frameId:0});
+  let timer;
+  try{
+    const reply=await Promise.race([request,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('Поисковая вкладка не ответила вовремя.')),timeout);})]);
+    checkStop();
+    if(!reply?.ok){const error=Error(reply?.error||'Поисковая вкладка не ответила.');error.code=reply?.code||'STOP';throw error;}
+    return reply;
+  }finally{clearTimeout(timer);}
+}
+async function readyTab(tabId,expected){
+  const until=Date.now()+45000;let lastInjection=0;
+  while(Date.now()<until){
+    checkStop();
+    const tab=await chrome.tabs.get(tabId);
+    if(tab.status==='complete'&&C.samePage(tab.url,expected)){
+      try{
+        const reply=await chrome.tabs.sendMessage(tabId,{scope:SCOPE,action:'ping',token},{frameId:0});
+        if(reply?.ok&&C.samePage(reply.href,expected))return;
+      }catch(_){}
+      if(Date.now()-lastInjection>350){
+        await chrome.scripting.executeScript({target:{tabId,frameIds:[0]},files:['core.js','content.js']});
+        lastInjection=Date.now();
+      }
+    }
+    await pause(120);
+  }
+  throw Error('Одна из поисковых вкладок не загрузила SoundCloud.');
+}
+async function searchOnTab(tabId,expected){
+  checkStop();
+  const current=await chrome.tabs.get(tabId);
+  if(C.isSoundCloud(current.url)&&new URL(current.url).pathname.startsWith('/search')){
+    try{
+      const fast=await sendToTab(tabId,'search_fast',{expected},9000);
+      if(fast.status==='fast')return fast;
+    }catch(error){
+      if(error.code==='STOP')throw error;
+    }
+  }
+  const before=await chrome.tabs.get(tabId);
+  if(!C.isSoundCloud(before.url||before.pendingUrl))throw Error('Поисковая вкладка не на SoundCloud.');
+  if(C.samePage(before.url,expected))await chrome.tabs.reload(tabId);
+  else await chrome.tabs.update(tabId,{url:expected});
+  await readyTab(tabId,expected);
+  return sendToTab(tabId,'search',{expected},30000);
+}
+async function searchPool(indexes){
+  const todo=indexes.filter(i=>!project.overrides[i]);
+  const results=new Map();
+  if(!todo.length)return results;
+  const count=Math.min(5,todo.length),tabs=[];
+  log('Параллельный поиск: '+count+' вкладок, '+todo.length+' треков.','success');
+  try{
+    for(let n=0;n<count;n++){
+      checkStop();
+      const tab=await chrome.tabs.create({url:HOME,active:false});
+      tabs.push(tab.id);
+    }
+    await Promise.all(tabs.map(id=>readyTab(id,HOME)));
+    let cursor=0;
+    await Promise.all(tabs.map(async(tabId)=>{
+      while(true){
+        checkStop();
+        const position=cursor++;
+        if(position>=todo.length)return;
+        const index=todo[position],track=project.tracks[index];
+        try{
+          const result=await searchOnTab(tabId,C.searchUrl(track));
+          results.set(index,result);
+        }catch(error){
+          if(error.code==='STOP'){stopRequested=true;throw error;}
+          results.set(index,{error:String(error.message||error)});
+          log('  Поиск пропущен ['+(index+1)+']: '+String(error.message||error),'dim');
+        }
+      }
+    }));
+    return results;
+  }finally{
+    await Promise.all(tabs.map(id=>chrome.tabs.remove(id).catch(()=>{})));
+  }
 }
 async function ready(expected,previousDoc=null){
   const until=Date.now()+45000;
@@ -281,7 +389,7 @@ async function searchTrack(expected){
   await go(expected);
   return send('search',{expected});
 }
-async function doTrack(index){
+async function doTrack(index,presearched=null){
   checkStop();
   const tr=project.tracks[index];
   log('['+(index+1)+'/'+project.tracks.length+'] '+tr.artist+' — '+tr.title);
@@ -295,9 +403,13 @@ async function doTrack(index){
       match={url,artist:'',title:'',manual:true};
       expected=url;fromSearch=false;await go(expected);
     }else{
-      const response=await searchTrack(expected);
+      if(presearched?.error)throw Object.assign(Error(presearched.error),{code:'SEARCH_TIMEOUT'});
+      const response=presearched||await searchTrack(expected);
       ranked=C.rank(tr,response.candidates||[]);
       match=C.autoMatch(ranked);
+      if(match&&presearched){
+        expected=match.url;fromSearch=false;await go(expected);
+      }
     }
     if(!match){
       project.items[index]={status:ranked.length?'review':'missing',alternatives:ranked.slice(0,3),note:ranked.length?'Совпадение недостаточно надёжно':'Нет результатов'};
@@ -363,26 +475,29 @@ async function doTrack(index){
     throw error;
   }
 }
-async function run(mode){
+async function run(mode,forcedIndexes=null){
   if(running||!project)return;
   running=true;stopRequested=false;token=crypto.randomUUID();fastFailures=0;fastAnnounced=false;render();
   try{
     await withLock(async()=>{
       project=await readProject(project.id)||project;
-      const list=C.candidates(project,mode);
+      const list=forcedIndexes?forcedIndexes.slice():C.candidates(project,mode);
       if(!list.length){log('Нет треков для выбранного режима.');status('Нет треков для этого режима');return;}
       status('Открываю рабочую вкладку SoundCloud…');
       log('Начинаю обработку: '+list.length+' треков. Не закрывай вкладку расширения.');
       await persist();await prepare();
+      const presearched=await searchPool(list);
+      status('Поиск завершён. Добавляю найденные треки…');
+      log('Поиск завершён. Начинаю добавление в плейлисты.','success');
       let done=0,streak=0;const recent=[];
       for(const i of list){
-        checkStop();status('Трек '+(done+1)+' из '+list.length);
-        const outcome=await doTrack(i);done++;render();
+        checkStop();status('Добавление '+(done+1)+' из '+list.length);
+        const outcome=await doTrack(i,presearched.get(i));done++;render();
         const failed=outcome==='skipped_error';
         streak=failed?streak+1:0;recent.push(failed?1:0);if(recent.length>10)recent.shift();
         if(streak>=3||recent.reduce((a,b)=>a+b,0)>=5)throw Error('Слишком много ошибок загрузки подряд. Останавливаю перенос: проверь сайт и соединение.');
-        // One operation at a time; stop on site limits instead of bypassing them.
-        for(let ticks=0;ticks<2;ticks++){checkStop();await pause(400);}
+        // Search is already complete; keep the write queue serialized.
+        checkStop();await pause(120);
       }
       status('Партия завершена');log('Партия завершена. Проверь плейлисты SoundCloud.','success');await persist();
     });
@@ -412,6 +527,7 @@ $('export').addEventListener('click',()=>chrome.tabs.create({url:'https://ymusic
 $('openLibrary').addEventListener('click',()=>chrome.tabs.create({url:HOME,active:true}).catch(fail));
 $('test').addEventListener('click',()=>run('test'));$('all').addEventListener('click',()=>run('all'));$('retry').addEventListener('click',()=>run('retry'));
 $('stop').addEventListener('click',stop);
+$('addFirstReview').addEventListener('click',()=>addFirstReview().catch(fail));
 $('focusTab').addEventListener('click',()=>focus(workingTab));$('goTab').addEventListener('click',()=>focus(workingTab));
 $('copyName').addEventListener('click',async()=>{try{await navigator.clipboard.writeText($('playlistName').textContent);$('copyName').textContent='Скопировано';setTimeout(()=>$('copyName').textContent='Скопировать имя',1500);}catch(_){log('Не удалось скопировать автоматически. Выдели название и нажми Ctrl+C.','error');}});
 $('confirmPlaylist').addEventListener('click',()=>finishManual(true));
