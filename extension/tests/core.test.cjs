@@ -15,8 +15,9 @@ test('UTF-8 BOM and Windows-1251 source',()=>{assert.equal(C.decodeFile(new Uint
 test('invalid input fails without silently passing',()=>assert.throws(()=>C.parseList('not a list'),/Не распознано/));
 test('zero parsed playlist fails',()=>assert.throws(()=>C.parseList('unknown,header\na,b','csv'),/CSV/));
 test('exact match with artist and title',()=>{const tr=fixture();assert.equal(C.autoMatch(C.rank(tr,[fixture()])).url,tr.url);});
-test('no different uploader',()=>assert.equal(C.autoMatch(C.rank(fixture(),[fixture('Different Artist')])),null));
-test('no slowed, cover or remix instead of original',()=>{for(const suff of ['(Slowed)','(Remix)','(Cover)','(ремикс)'])assert.equal(C.autoMatch(C.rank(fixture(),[fixture('Test Artist','Blue Forest '+suff)])),null);});
+test('different uploader may qualify by title similarity',()=>{const r=C.rank(fixture(),[fixture('Different Artist')]);assert.equal(C.autoMatch(r).url,r[0].url);assert.ok(r[0].score>=.30);});
+test('30 percent threshold is exact and highest candidate is chosen',()=>{assert.equal(C.autoMatch([{score:.2999}]),null);assert.equal(C.autoMatch([{score:.30}]).score,.30);assert.equal(C.autoMatch([{score:.62},{score:.5}]).score,.62);assert.equal(C.matchPercent({score:.2999}),29);});
+test('alternate version is penalized but allowed if at least 30%',()=>{const r=C.rank(fixture(),[fixture('Test Artist','Blue Forest (Slowed)','https://soundcloud.com/test/slow'),fixture()]);assert.equal(r[0].url,fixture().url);assert.ok(r[1].score<r[0].score);assert.equal(C.autoMatch(r).url,fixture().url);});
 test('candidate links only to existing soundcloud track paths',()=>{
   assert.equal(C.canonicalTrackUrl('/artist/song?foo=bar'),'https://soundcloud.com/artist/song');
   for(const u of ['https://soundcloud.com.evil.test/artist/song','http://soundcloud.com/artist/song','https://soundcloud.com/you/sets','https://user@soundcloud.com/a/b','https://soundcloud.com/a/sets/b',null])assert.equal(C.canonicalTrackUrl(u),null);
@@ -66,4 +67,12 @@ test('recognizes the exact SoundCloud empty-result wording from the report',()=>
   assert.equal(C.noResults('Too many requests'),false);
   assert.equal(C.isTrackIssue('SEARCH_TIMEOUT'),true);
   assert.equal(C.isTrackIssue('STOP'),false);
+});
+
+test('direct import preserves dashes, validates playlist URLs and deduplicates',()=>{
+  assert.equal(C.yandexUrl('https://music.yandex.ru/users/test/playlists/3?utm_source=x'),'https://music.yandex.ru/users/test/playlists/3');
+  assert.equal(C.yandexUrl('https://music.yandex.ru/playlists/lk-abc'),'https://music.yandex.ru/playlists/lk-abc');
+  assert.equal(C.yandexUrl('https://music.yandex.ru.evil.test/playlists/xyz'),null);
+  assert.equal(C.yandexUrl('https://music.yandex.ru/'),null);
+  assert.deepEqual(C.normalizeTracks([{artist:'A — B',title:'Song'},{artist:'A — B',title:'Song'}]).tracks,[{artist:'A — B',title:'Song'}]);
 });
