@@ -196,7 +196,7 @@ function noResults(body,query=null){
   // SoundCloud may split the empty-state sentence across nested DOM nodes.
   // Collapse whitespace before matching so "Sorry we didn't find..." is still
   // recognized even when innerText inserts line breaks between spans.
-  const copy=String(body||'').replace(/\u00a0/g,' ').replace(/[“”]/g,'"').replace(/[‘’ʼ]/g,"'").replace(/\s+/g,' ').trim();
+  const copy=String(body||'').replace(/\\[nrt]/g,' ').replace(/\u00a0/g,' ').replace(/[“”]/g,'"').replace(/[‘’ʼ]/g,"'").replace(/\s+/g,' ').trim();
   if(!EMPTY_RESULT.test(copy))return false;
   if(query===null)return true;
   const q=norm(query);
@@ -217,7 +217,24 @@ function samePage(a,b){
     return x.pathname.replace(/\/$/,'')===y.pathname.replace(/\/$/,'')&&x.searchParams.get('q')===y.searchParams.get('q');
   }catch(_){return false;}
 }
-const api={BASE,SIZE,norm,similarity,versions,parseLine,parseList,decodeFile,canonicalTrackUrl,rank,autoMatch,matchPercent,normalizeTracks,yandexUrl,playlistName,counts,candidates,report,searchUrl,isSoundCloud,samePage,noResults,isTrackIssue};
+// Chrome rejects tab mutations while the tab strip is being dragged. That
+// particular rejection occurs before the mutation; retry only that condition.
+function isTabEditBlocked(error){
+  return /tabs? cannot be edited right now/i.test(String(error?.message||error));
+}
+async function retryTabEdit(operation,{wait=ms=>new Promise(r=>setTimeout(r,ms)),beforeAttempt=()=>{},onRetry=()=>{},attempts=16}={}){
+  for(let n=0;n<attempts;n++){
+    beforeAttempt();
+    try{return await operation();}
+    catch(error){
+      if(!isTabEditBlocked(error))throw error;
+      if(n===attempts-1)throw Error('Chrome всё ещё блокирует вкладки. Отпусти вкладку/окно браузера и нажми «Перенести всё / продолжить». Прогресс сохранён.');
+      if(n===0)onRetry();
+      await wait(Math.min(1000,250+150*n));
+    }
+  }
+}
+const api={isTabEditBlocked,retryTabEdit,BASE,SIZE,norm,similarity,versions,parseLine,parseList,decodeFile,canonicalTrackUrl,rank,autoMatch,matchPercent,normalizeTracks,yandexUrl,playlistName,counts,candidates,report,searchUrl,isSoundCloud,samePage,noResults,isTrackIssue};
 if(typeof module!=='undefined'&&module.exports)module.exports=api;
 root.TransferCore=api;
 })(globalThis);
