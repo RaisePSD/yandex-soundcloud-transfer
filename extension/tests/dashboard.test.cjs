@@ -18,7 +18,8 @@ function setup(){
   const nodes=new Map();
   const el=id=>{if(!nodes.has(id))nodes.set(id,new El());return nodes.get(id);};
   const document={getElementById:el,querySelector:()=>el('file-label'),createElement:()=>new El(),body:new El()};
-  const data={};let tab=null,doc=0,lock=false,failAt=2,manualAt=0,autoAt=0,createCalls=0,failCreate=false,fast=false,fastCalls=0,addCalls=[],emptyAt=0,issues=[],weakAt=0,belowAt=0,importSteps=0;
+  const data={};let tab=null,doc=0,lock=false,failAt=2,manualAt=0,autoAt=0,createCalls=0,failCreate=false,fast=false,fastCalls=0,addCalls=[],emptyAt=0,issues=[],weakAt=0,belowAt=0,importSteps=0,editBlocks={},editAttempts={};
+  function block(kind){editAttempts[kind]=(editAttempts[kind]||0)+1;if(editBlocks[kind]>0){editBlocks[kind]--;throw Error('Tabs cannot be edited right now (user may be dragging a tab).');}}
   const tabs=new Map();let nextId=0,maxTabs=0;
   function navigate(id,url){doc++;tab={id,windowId:2,url,status:'complete',doc,injected:false};tabs.set(id,tab);return tab;}
   const chrome={
@@ -30,10 +31,10 @@ function setup(){
     windows:{update:async()=>{}},
     tabs:{
       getCurrent:async()=>({id:99}),
-      create:async opt=>{const t=navigate(++nextId,opt.url);maxTabs=Math.max(maxTabs,tabs.size);return t;},
-      update:async(id,opt)=>{if(opt.url)navigate(id,opt.url);return id===99?{id:99,windowId:2}:tabs.get(id);},
-      reload:async id=>{navigate(id,tabs.get(id).url);},
-      remove:async id=>{tabs.delete(id);},
+      create:async opt=>{block('create');const t=navigate(++nextId,opt.url);maxTabs=Math.max(maxTabs,tabs.size);return t;},
+      update:async(id,opt)=>{block('update');if(opt.url)navigate(id,opt.url);return id===99?{id:99,windowId:2}:tabs.get(id);},
+      reload:async id=>{block('reload');navigate(id,tabs.get(id).url);},
+      remove:async id=>{block('remove');tabs.delete(id);},
       get:async id=>{if(!tabs.has(id))throw Error('missing');return tabs.get(id);},
       sendMessage:async(id,m)=>{
         const tab=tabs.get(id);if(!tab?.injected)throw Error('No receiving end');
@@ -77,7 +78,7 @@ function setup(){
   vm.runInContext(code,ctx);
   function invoke(id,event='click'){return el(id).handlers[event]?.({});}
   return {el,invoke,data,addCalls,get project(){return data['project:'+data.lastProject];},
-    get tab(){return tab;},setManual:n=>manualAt=n,setFail:n=>failAt=n,setAuto:n=>autoAt=n,setFailCreate:v=>failCreate=v,get createCalls(){return createCalls;},setFast:v=>fast=v,setEmpty:n=>emptyAt=n,setIssues:v=>issues=v,get fastCalls(){return fastCalls;},get docs(){return doc;},get maxTabs(){return maxTabs;},get openTabs(){return tabs.size;},setWeak:n=>weakAt=n,setBelow:n=>belowAt=n,get importSteps(){return importSteps;}};
+    get tab(){return tab;},setManual:n=>manualAt=n,setFail:n=>failAt=n,setAuto:n=>autoAt=n,setFailCreate:v=>failCreate=v,get createCalls(){return createCalls;},setFast:v=>fast=v,setEmpty:n=>emptyAt=n,setIssues:v=>issues=v,get fastCalls(){return fastCalls;},get docs(){return doc;},get maxTabs(){return maxTabs;},get openTabs(){return tabs.size;},setWeak:n=>weakAt=n,setBelow:n=>belowAt=n,get importSteps(){return importSteps;},blockEdits:(kind,n)=>editBlocks[kind]=n,get editAttempts(){return editAttempts;}};
 }
 async function load(f,count=7){
   await settle();
@@ -190,4 +191,29 @@ test('direct Yandex import collects metadata into same saved project model',asyn
   assert.equal(f.project.tracks[0].artist,'A — B');
   assert.equal(f.openTabs,0);
   assert.ok(f.importSteps>=5);
+});
+
+test('temporary Chrome tab drag recovers create, update and cleanup without duplicate tabs or adds',async()=>{
+  const f=setup();await load(f);f.setFail(0);f.blockEdits('create',2);f.blockEdits('update',3);f.blockEdits('remove',2);
+  await f.invoke('all');
+  assert.equal(C.counts(f.project).added,7);
+  assert.equal(f.maxTabs,5);
+  assert.equal(f.openTabs,0);
+  assert.equal(new Set(f.addCalls).size,7);
+  assert.ok(f.editAttempts.create>=7);
+});
+test('retry helper refuses non-tab errors and stops after bounded attempts',async()=>{
+  let count=0;
+  await assert.rejects(C.retryTabEdit(async()=>{count++;throw Error('Permission denied');},{wait:async()=>{}}),/Permission denied/);
+  assert.equal(count,1);
+  count=0;
+  await assert.rejects(C.retryTabEdit(async()=>{count++;throw Error('Tabs cannot be edited right now (user may be dragging a tab).');},{wait:async()=>{},attempts:3}),/Chrome всё ещё/);
+  assert.equal(count,3);
+});
+test('direct Yandex import recovers transient tab creation and cleanup error',async()=>{
+  const f=setup();await settle();f.blockEdits('create',1);f.blockEdits('remove',1);
+  f.el('yandexUrl').value='https://music.yandex.ru/playlists/lk-test';
+  await f.invoke('export');
+  assert.equal(C.counts(f.project).total,2);
+  assert.equal(f.openTabs,0);
 });
