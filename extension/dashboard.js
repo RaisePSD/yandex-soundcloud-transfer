@@ -462,8 +462,12 @@ async function doTrack(index,presearched=null){
       const response=presearched||await searchTrack(expected);
       ranked=C.rank(tr,response.candidates||[]);
       match=C.autoMatch(ranked);
+      // Keep the search results page open. SoundCloud's track-detail action
+      // panel changes frequently; the exact result card already exposes its
+      // own Add to playlist control and is the safer, more stable target.
       if(match&&presearched){
-        expected=match.url;fromSearch=false;await go(expected);
+        expected=C.searchUrl(tr);
+        fromSearch=true;
       }
     }
     if(!match){
