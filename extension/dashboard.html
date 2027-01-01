@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Яндекс → SoundCloud</title>
+  <link rel="stylesheet" href="style.css">
+  <script defer src="core.js"></script>
+  <script defer src="dashboard.js"></script>
+</head>
+<body>
+  <main>
+    <header>
+      <div class="brand"><img src="icon48.png" width="46" height="46" alt=""><div><h1>Яндекс → SoundCloud</h1><p>Перенос треков в твоём Chrome</p></div></div>
+      <div class="head-actions"><button id="openLibrary" class="quiet">Мои плейлисты ↗</button><span class="version">v1.3</span></div>
+    </header>
+    <section class="panel source-panel" aria-label="Исходный список">
+      <div class="section-title"><h2>Список треков</h2><span id="sourceLabel" class="muted">Список ещё не загружен</span></div>
+      <div class="action-row">
+        <label class="button secondary" for="file">Выбрать TXT / CSV</label><input id="file" type="file" accept=".txt,.csv,.json,text/plain,text/csv,application/json" class="sr-only">
+        <button id="pasteToggle" class="secondary">Вставить список</button>
+        <button id="export" class="quiet">Получить список из Яндекса ↗</button>
+      </div>
+      <div id="pasteBox" class="paste-box" hidden>
+        <label for="paste">Одна строка — один трек в формате «Исполнитель — Название»</label>
+        <textarea id="paste" placeholder="Исполнитель — Название" rows="5"></textarea>
+        <button id="loadText" class="primary">Загрузить список</button>
+      </div>
+      <p class="hint">Если у тебя уже есть список из прошлой программы, выбери этот же файл. Для новой ссылки используй публичный экспорт TXT, а не подключение Spotify.</p>
+    </section>
+    <div class="metrics" aria-label="Прогресс">
+      <div class="metric"><span>Всего</span><strong id="total">0</strong></div>
+      <div class="metric green"><span>Добавлено</span><strong id="added">0</strong></div>
+      <div class="metric amber"><span>На проверку</span><strong id="review">0</strong></div>
+      <div class="metric"><span>Не обработано</span><strong id="pending">0</strong></div>
+    </div>
+    <section class="panel transfer-panel" aria-label="Перенос">
+      <div class="section-title"><h2>Перенос</h2><span id="status" role="status" class="status">Загрузи список</span></div>
+      <progress id="progress" value="0" max="1"></progress>
+      <div class="action-row">
+        <button id="test" class="secondary" disabled>Тест: 5 треков</button>
+        <button id="all" class="primary" disabled>Перенести всё / продолжить</button>
+        <button id="retry" class="secondary" disabled>Повторить пропуски</button>
+        <button id="stop" class="danger" disabled>Стоп</button>
+        <button id="focusTab" class="quiet" disabled>Рабочая вкладка ↗</button>
+      </div>
+      <div id="manual" class="manual" hidden>
+        <h3>Создай приватный плейлист</h3>
+        <p>В рабочей вкладке SoundCloud нажми <b>Create playlist</b>, вставь это имя и выбери <b>Private</b>. Это нужно только один раз для каждой части.</p>
+        <div class="name-row"><code id="playlistName"></code><button id="copyName" class="secondary">Скопировать имя</button></div>
+        <div class="action-row"><button id="goTab" class="secondary">Рабочая вкладка ↗</button><button id="confirmPlaylist" class="primary">Создал — продолжить</button></div>
+        <p class="hint" id="manualNote">Не создавай второй плейлист с таким же именем. Если первый уже существует, просто подтверди.</p>
+      </div>
+      <p class="hint">Оставь окно Chrome и эту вкладку открытыми. Быстрый поиск использует штатный интерфейс SoundCloud, без загрузки аудио.</p>
+    </section>
+    <section class="panel log-panel">
+      <div class="section-title"><h2>Журнал</h2><button id="saveLog" class="quiet">Скачать журнал</button></div>
+      <div class="log" id="log" role="log" aria-live="polite"></div>
+      <div class="action-row bottom">
+        <button id="report" class="secondary" disabled>Скачать отчёт CSV</button>
+        <button id="unresolved" class="secondary" disabled>Скачать пропуски</button>
+        <button id="backup" class="quiet" disabled>Резервная копия прогресса</button>
+      </div>
+    </section>
+    <section class="panel review-panel" id="reviewPanel" hidden>
+      <div class="section-title"><h2>Проверить совпадения</h2><span class="muted">Выбери только правильную версию</span></div>
+      <div id="reviewList"></div>
+      <div class="action-row"><button id="moreReview" class="secondary" hidden>Показать ещё</button></div>
+    </section>
+  </main>
+</body>
+</html>
