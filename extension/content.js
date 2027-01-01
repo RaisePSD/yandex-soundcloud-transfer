@@ -346,7 +346,8 @@ async function checkLibrary(expected){
   return {loaded:true};
 }
 chrome.runtime.onMessage.addListener((message,sender,sendResponse)=>{
-  if(sender.id!==chrome.runtime.id||sender.url!==chrome.runtime.getURL('dashboard.html')||message?.scope!=='sc-transfer-v1')return;
+  const dashboardUrl=chrome.runtime.getURL('dashboard.html');
+  if(sender.id!==chrome.runtime.id||!String(sender.url||'').startsWith(dashboardUrl)||message?.scope!=='sc-transfer-v1')return;
   if(message.action==='ping'){sendResponse({ok:true,href:location.href,documentId:String(performance.timeOrigin)});return;}
   if(message.action==='cancel'){
     if(active===message.token)aborted=true;
