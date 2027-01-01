@@ -536,17 +536,16 @@ async function stop(){
   await cancelTabs();
 }
 // Runs in the opened Yandex Music page's isolated extension world. Only visible metadata.
-// Runs in the opened Yandex Music page's isolated extension world. Only visible metadata.
 function yandexStep(expected,reset=false){
   const u=new URL(location.href);
-  if(u.origin+u.pathname.replace(/\\/$/,'')!==expected)return {error:'Открылась другая страница. Войди в Яндекс Музыку и скопируй точную ссылку на плейлист.'};
+  if(u.origin+u.pathname.replace(/\/$/,'')!==expected)return {error:'Открылась другая страница. Войди в Яндекс Музыку и скопируй точную ссылку на плейлист.'};
   const page=document.querySelector('main,[role="main"]')||document.body;
   const body=(page?.innerText||'').slice(0,4000);
   if(/captcha|подтвердите, что вы не робот|слишком много запросов|access denied/i.test(body))return {error:'Яндекс Музыка ограничила доступ. Открой сайт вручную.'};
   const rowSelector='[class*="CommonTrack_root"],[class*="TrackCard_root"],[data-test-id="TRACK"],[data-testid="track-row"],.d-track';
   const allRows=[...page.querySelectorAll(rowSelector)].filter(r=>!r.closest('aside,header,footer,[class*="PlayerBar"]'));
   const rows=allRows.filter(r=>!r.querySelector(rowSelector));
-  const clean=s=>String(s||'').replace(/\\s+/g,' ').trim();
+  const clean=s=>String(s||'').replace(/\s+/g,' ').trim();
   const values=[];
   for(const row of rows){
     const t=row.querySelector('[class*="Meta_title__"],[data-test-id="TRACK_TITLE"],[class*="TrackCard_title"],.d-track__title');
@@ -580,8 +579,8 @@ function yandexStep(expected,reset=false){
   const max=Math.max(0,height-viewport);
   let advertised=null;
   for(const n of page.querySelectorAll('[class*="PlaylistPage"] [class*="count"],[class*="PlaylistHeader"],[class*="PlaylistPageHeader"],[class*="PlaylistMeta"],[data-test-id="PLAYLIST_TRACKS_COUNT"],[class*="PlaylistPage"] h1,[class*="PlaylistPage"] h2')){
-    const m=clean(n.textContent).match(/(?:^|\\s)(\\d[\\d\\s\\u00a0\\u202f]*)\\s+(?:трек(?:а|ов)?|tracks?)(?:\\s|$|[·,])/i);
-    if(m){const count=Number(m[1].replace(/\\s/g,''));if(count>0&&count<=10000){advertised=count;break;}}
+    const m=clean(n.textContent).match(/(?:^|\s)(\d[\d\s\u00a0\u202f]*)\s+(?:трек(?:а|ов)?|tracks?)(?:\s|$|[·,])/i);
+    if(m){const count=Number(m[1].replace(/\s/g,''));if(count>0&&count<=10000){advertised=count;break;}}
   }
   if(reset){scroller.scrollTop=0;return {rows:[],ready:rows.length>0,advertised,top:0,height,end:false,scrollerHeight:height,scrollerClass:String(scroller.className||'').slice(0,120)};}
   if(!rows.length)return {rows:[],ready:false,advertised,top,height,end:false,scrollerHeight:height};
