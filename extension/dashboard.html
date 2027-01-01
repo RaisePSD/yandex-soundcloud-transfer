@@ -12,7 +12,7 @@
   <main>
     <header>
       <div class="brand"><img src="icon48.png" width="46" height="46" alt=""><div><h1>Яндекс → SoundCloud</h1><p>Перенос треков в твоём Chrome</p></div></div>
-      <div class="head-actions"><button id="openLibrary" class="quiet">Мои плейлисты ↗</button><span class="version">v1.4.3</span></div>
+      <div class="head-actions"><button id="openLibrary" class="quiet">Мои плейлисты ↗</button><span class="version">v1.4.4</span></div>
     </header>
     <section class="panel source-panel" aria-label="Исходный список">
       <div class="section-title"><h2>Список треков</h2><span id="sourceLabel" class="muted">Список ещё не загружен</span></div>
@@ -37,6 +37,17 @@
     <section class="panel transfer-panel" aria-label="Перенос">
       <div class="section-title"><h2>Перенос</h2><span id="status" role="status" class="status">Загрузи список</span></div>
       <progress id="progress" value="0" max="1"></progress>
+      <div class="worker-settings">
+        <label for="searchTabs">Параллельные вкладки поиска</label>
+        <select id="searchTabs" aria-label="Количество вкладок для поиска треков">
+          <option value="1">1 вкладка</option>
+          <option value="2">2 вкладки</option>
+          <option value="3">3 вкладки</option>
+          <option value="4">4 вкладки</option>
+          <option value="5" selected>5 вкладок</option>
+        </select>
+        <span class="hint">Больше вкладок — больше параллельных поисков. Настройка сохраняется.</span>
+      </div>
       <div class="action-row">
         <button id="test" class="secondary" disabled>Тест: 5 треков</button>
         <button id="all" class="primary" disabled>Перенести всё / продолжить</button>
