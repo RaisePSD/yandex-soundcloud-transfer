@@ -1,0 +1,27 @@
+# Local sign-in/session data and user playlists (never commit these)
+browser_profile/
+runs/
+tracks.txt
+tracks.csv
+.env
+.env.*
+*.env
+# Local Python and IDE files
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+browser_profile_native_*/
+imports/
+*.log
+last_source.json
+progress.json
+soundcloud-progress.json
+soundcloud-report.csv
+soundcloud-unresolved.csv
+soundcloud-log.txt
