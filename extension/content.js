@@ -76,14 +76,21 @@ function getCards(){
   }
   return cards;
 }
+function isExplicitNoResults(){
+  // SoundCloud renders its empty-state copy in nested spans and may insert
+  // line breaks into innerText. Inspect both rendered text and textContent,
+  // normalize apostrophes/whitespace, then match the known empty-state phrase.
+  const raw=[document.body?.innerText||'',document.body?.textContent||''].join(' ');
+  const body=raw.replace(/[’ʼ]/g,"'").replace(/[“”]/g,'"').replace(/\\u00a0/g,' ').replace(/\\s+/g,' ').trim();
+  return /sorry\\s*,?\\s*we\\s+did(?:n't| not)\\s+find\\s+any\\s+results(?:\\s+for)?|we\\s+could(?:n't| not)\\s+find\\s+(?:any\\s+)?(?:tracks|results)|no\\s+(?:tracks|results|matches)\\s*(?:found)?|found\\s+0\\s+tracks|nothing\\s+found|ничего\\s+не\\s+найдено|найдено\\s+0\\s+трек/i.test(body);
+}
 async function getSearchResults(expected){
   if(!C.samePage(location.href,expected))throw Error('Открылась другая страница, поиск остановлен.');
   dismissCookie();
   const result=await waitFor(()=>{
     const cards=getCards();
     if(cards.length)return {cards};
-    const body=(document.body?.innerText||'').slice(0,20000);
-    if(C.noResults(body))return {cards:[],empty:true};
+    if(isExplicitNoResults())return {cards:[],empty:true};
     return null;
   },25000);
   if(!result)throw trackIssue('SEARCH_TIMEOUT','Результаты поиска не загрузились или интерфейс SoundCloud изменился.');
