@@ -174,12 +174,17 @@ function report(p,onlyReview=false){
 // trusting it; the previous search's empty-state message can still be visible.
 const EMPTY_RESULT=/found\s+0\s+(?:tracks?|results?)|\bno\s+(?:tracks?|results?|matches)\s*(?:found)?\b|\bnothing\s+found\b|\b(?:didn['’ʼ]?t|couldn['’ʼ]?t|can['’ʼ]?t|did not|could not|cannot)\s+find\s+(?:any\s+)?(?:results?|tracks?|matches)\b|ничего\s+не\s+найдено|найдено\s+0\s+(?:трек|результат)|не\s+удалось\s+найти\s+(?:ни\s+одного\s+)?(?:трек|результат)/i;
 function noResults(body,query=null){
-  const copy=String(body||'').replace(/\u00a0/g,' ');
+  // SoundCloud may split the empty-state sentence across nested DOM nodes.
+  // Collapse whitespace before matching so "Sorry we didn't find..." is still
+  // recognized even when innerText inserts line breaks between spans.
+  const copy=String(body||'').replace(/\\u00a0/g,' ').replace(/[“”]/g,'"').replace(/[‘’ʼ]/g,"'").replace(/\\s+/g,' ').trim();
   if(!EMPTY_RESULT.test(copy))return false;
   if(query===null)return true;
   const q=norm(query);
   if(!q)return false;
-  return copy.split(/\r?\n/).some(line=>EMPTY_RESULT.test(line)&&norm(line).includes(q));
+  // Match the query against the normalized whole empty-state text, not a single
+  // rendered line. This handles SoundCloud's responsive layout and nested spans.
+  return norm(copy).includes(q);
 }
 function isTrackIssue(code){
   return ['SEARCH_TIMEOUT','RESULTS_DISAPPEARED','TRACK_UNAVAILABLE'].includes(code);
