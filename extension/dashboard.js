@@ -6,7 +6,7 @@ const HOME=C.BASE+'/you/sets';
 const SCOPE='sc-transfer-v1';
 const LOCK='soundcloud-transfer-dashboard-v1';
 let project=null,running=false,stopRequested=false,workingTab=null,dashboardTab=null,token=null,manualResolve=null;
-let logs=[],shownReview=25,fastFailures=0,fastAnnounced=false,searchTabCount=5;
+let logs=[],shownReview=25,searchTabCount=5;
 const reviewDone=Object.create(null);
 const pause=ms=>new Promise(r=>setTimeout(r,ms));
 function log(message,kind=''){
@@ -287,21 +287,15 @@ async function readyTab(tabId,expected){
 }
 async function searchOnTab(tabId,expected){
   checkStop();
-  const current=await chrome.tabs.get(tabId);
-  if(C.isSoundCloud(current.url)&&new URL(current.url).pathname.startsWith('/search')){
-    try{
-      const fast=await sendToTab(tabId,'search_fast',{expected},9000);
-      if(fast.status==='fast')return fast;
-    }catch(error){
-      if(error.code==='STOP')throw error;
-    }
-  }
   const before=await chrome.tabs.get(tabId);
   if(!C.isSoundCloud(before.url||before.pendingUrl))throw Error('Поисковая вкладка не на SoundCloud.');
+  // Always navigate through a full URL load. The old SPA fast-search clicked
+  // SoundCloud's search form and could unload the content script before it
+  // replied, producing "message channel closed" and aborting the whole run.
   if(C.samePage(before.url,expected))await chrome.tabs.reload(tabId);
   else await chrome.tabs.update(tabId,{url:expected});
   await readyTab(tabId,expected);
-  return sendToTab(tabId,'search',{expected},30000);
+  return sendToTab(tabId,'search',{expected},45000);
 }
 async function searchPool(indexes,onResult=null){
   const todo=indexes.filter(i=>!project.overrides[i]);
@@ -596,7 +590,7 @@ $('openLibrary').addEventListener('click',()=>chrome.tabs.create({url:HOME,activ
 $('test').addEventListener('click',()=>run('test'));$('all').addEventListener('click',()=>run('all'));$('retry').addEventListener('click',()=>run('retry'));
 $('searchTabs').addEventListener('change',async()=>{
   const value=Number($('searchTabs').value);
-  if(!Number.isInteger(value)||value<1||value>5){$('searchTabs').value=String(searchTabCount);return;}
+  if(!Number.isInteger(value)||value<1||value>15){$('searchTabs').value=String(searchTabCount);return;}
   searchTabCount=value;
   await chrome.storage.local.set({searchTabCount});
   log('Количество поисковых вкладок: '+searchTabCount+'.','dim');
@@ -617,7 +611,7 @@ chrome.tabs.onRemoved.addListener(tabId=>{if(tabId===workingTab){workingTab=null
   try{
     dashboardTab=(await chrome.tabs.getCurrent())?.id??null;
     const {lastProject,searchTabCount:storedSearchTabs}=await chrome.storage.local.get(['lastProject','searchTabCount']);
-    searchTabCount=Number.isInteger(storedSearchTabs)&&storedSearchTabs>=1&&storedSearchTabs<=5?storedSearchTabs:5;
+    searchTabCount=Number.isInteger(storedSearchTabs)&&storedSearchTabs>=1&&storedSearchTabs<=15?storedSearchTabs:5;
     $('searchTabs').value=String(searchTabCount);
     if(lastProject){project=await readProject(lastProject);if(project){logs=[];for(const item of project.logs||[])log(item.message,item.kind);log('Сохранённый список восстановлен.');status('Можно продолжить перенос');}}
     if(!project)log('Готово. Выбери TXT / CSV или вставь список.');
