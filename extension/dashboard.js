@@ -255,23 +255,34 @@ async function sendToTab(tabId,action,data={},timeout=30000){
   }finally{clearTimeout(timer);}
 }
 async function readyTab(tabId,expected){
-  const until=Date.now()+45000;let lastInjection=0;
+  const until=Date.now()+60000;let lastInjection=0,lastUrl='';
   while(Date.now()<until){
     checkStop();
-    const tab=await chrome.tabs.get(tabId);
-    if(tab.status==='complete'&&C.samePage(tab.url,expected)){
+    let tab;
+    try{tab=await chrome.tabs.get(tabId);}catch(_){throw Error('Поисковая вкладка была закрыта.');}
+    const url=tab.url||tab.pendingUrl||'';
+    if(url!==lastUrl){lastUrl=url;log('  Вкладка поиска открывает: '+(url||'адрес ещё не получен'),'dim');}
+    // SoundCloud can redirect /you/sets to another authenticated route.
+    // The search worker only needs a loaded SoundCloud document, not that exact route.
+    if(tab.status==='complete'&&C.isSoundCloud(url)){
       try{
         const reply=await chrome.tabs.sendMessage(tabId,{scope:SCOPE,action:'ping',token},{frameId:0});
-        if(reply?.ok&&C.samePage(reply.href,expected))return;
+        if(reply?.ok&&C.isSoundCloud(reply.href))return;
       }catch(_){}
-      if(Date.now()-lastInjection>350){
-        await chrome.scripting.executeScript({target:{tabId,frameIds:[0]},files:['core.js','content.js']});
-        lastInjection=Date.now();
+      if(Date.now()-lastInjection>1200){
+        try{
+          await chrome.scripting.executeScript({target:{tabId,frameIds:[0]},files:['core.js','content.js']});
+          lastInjection=Date.now();
+        }catch(error){
+          log('  Не удалось подключить поисковую вкладку: '+String(error.message||error),'error');
+          throw error;
+        }
       }
     }
-    await pause(120);
+    await pause(180);
   }
-  throw Error('Одна из поисковых вкладок не загрузила SoundCloud.');
+  const last=await chrome.tabs.get(tabId).catch(()=>null);
+  throw Error('Поисковая вкладка не подключилась за 60 секунд. Адрес: '+String(last?.url||last?.pendingUrl||'неизвестен'));
 }
 async function searchOnTab(tabId,expected){
   checkStop();
