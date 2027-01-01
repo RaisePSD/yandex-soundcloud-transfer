@@ -123,7 +123,7 @@ function assess(tr,c){
   if(!url||!title||!artist)return null;
   let a=similarity(tr.artist,artist),t=similarity(tr.title,title);
   const m=title.match(/^(.+?)\s+[—–-]\s+(.+)$/);
-  if(m&&similarity(tr.artist,m[1])>=0.88)t=Math.max(t,similarity(tr.title,m[2]));
+  if(m&&similarity(tr.artist,m[1])>=0.88){a=Math.max(a,similarity(tr.artist,m[1]));t=Math.max(t,similarity(tr.title,m[2]));}
   if(artist.split(/[,;&]/).some(x=>norm(x)===norm(tr.artist)))a=1;
   const conflict=versions(tr.title)!==versions(title);
   const score=(0.60*t+0.40*a)*(conflict?0.5:1);
@@ -134,10 +134,29 @@ function rank(tr,candidates){
   return candidates.map(c=>assess(tr,c)).filter(c=>c&&!seen.has(c.url)&&seen.add(c.url)).sort((a,b)=>b.score-a.score);
 }
 function autoMatch(ranked){
-  const b=ranked[0],s=ranked[1];
-  if(!b||b.score<.92||b.artistScore<.86||b.titleScore<.92||b.conflict)return null;
-  if(s&&b.score-s.score<.025&&(norm(b.artist)!==norm(s.artist)||norm(b.title)!==norm(s.title)))return null;
-  return b;
+  const b=ranked[0];
+  return b&&Number.isFinite(b.score)&&b.score>=0.30?b:null;
+}
+// Metadata similarity, not a probability that the audio is identical.
+function matchPercent(candidate){return Number.isFinite(candidate?.score)?Math.floor(candidate.score*100+1e-8):null;}
+function normalizeTracks(rows){
+  const found=[];const keys=new Set();let duplicates=0,badCount=0;
+  for(const row of rows){const tr=track(row.artist,row.title);if(!tr){badCount++;continue;}
+    const key=norm(tr.artist)+'\u0000'+norm(tr.title);
+    if(keys.has(key)){duplicates++;continue;}keys.add(key);found.push(tr);
+  }
+  if(!found.length)throw Error('Не удалось получить названия и исполнителей.');
+  if(found.length>MAX_TRACKS)throw Error('Лимит одного списка: 10 000 треков.');
+  return {tracks:found,duplicates,badCount,bad:[]};
+}
+function yandexUrl(value){
+  try{
+    const u=new URL(String(value).trim());
+    if(u.protocol!=='https:'||!['music.yandex.ru','music.yandex.com','music.yandex.kz','music.yandex.by','music.yandex.uz'].includes(u.hostname)||u.username||u.password||u.port)return null;
+    const path=u.pathname.replace(/\/$/,'');
+    if(!/^\/(?:playlists\/[^/]+|users\/[^/]+\/(?:playlists\/[^/]+|tracks)|collection\/tracks|album\/\d+)$/.test(path))return null;
+    return u.origin+path;
+  }catch(_){return null;}
 }
 function playlistName(project,index){
   return 'Яндекс '+project.tag+' — '+String(Math.floor(index/SIZE)+1).padStart(2,'0');
@@ -155,17 +174,17 @@ function candidates(p,mode){
   for(let i=0;i<p.tracks.length;i++){
     const status=p.items[i]?.status||'pending';
     if(status==='added')continue;
-    if(mode==='retry'?['review','missing','error'].includes(status)||p.overrides[i]:['pending','error','inflight'].includes(status)||p.overrides[i])all.push(i);
+    if(mode==='retry'?['review','missing','error'].includes(status)||p.overrides[i]:['pending','error','inflight'].includes(status)||(status==='review'&&autoMatch(p.items[i].alternatives||[]))||p.overrides[i])all.push(i);
   }
   return mode==='test'?all.slice(0,5):all;
 }
 function safeCell(v){let s=String(v??'');if(/^[=+\-@\t\r]/.test(s))s="'"+s;return '"'+s.replace(/"/g,'""')+'"';}
 function report(p,onlyReview=false){
-  const rows=[['Номер','Исполнитель','Название','Плейлист','Статус','Совпадение','Ссылка','Причина','Варианты']];
+  const rows=[['Номер','Исполнитель','Название','Плейлист','Статус','Совпадение','Сходство, %','Ссылка','Причина','Варианты']];
   for(let i=0;i<p.tracks.length;i++){
     const tr=p.tracks[i],item=p.items[i]||{},status=item.status||'pending';
     if(onlyReview&&!['review','missing','error','inflight'].includes(status))continue;
-    rows.push([i+1,tr.artist,tr.title,playlistName(p,i),status,item.match?[item.match.artist,item.match.title].filter(Boolean).join(' — '):'',item.match?.url||'',item.note||'',(item.alternatives||[]).map(c=>c.artist+' — '+c.title+' '+c.url).join('\n')]);
+    rows.push([i+1,tr.artist,tr.title,playlistName(p,i),status,item.match?[item.match.artist,item.match.title].filter(Boolean).join(' — '):'',matchPercent(item.match||item.alternatives?.[0])??'',item.match?.url||'',item.note||'',(item.alternatives||[]).map(c=>c.artist+' — '+c.title+' '+c.url).join('\n')]);
   }
   return '\uFEFF'+rows.map(r=>r.map(safeCell).join(';')).join('\r\n');
 }
@@ -198,7 +217,7 @@ function samePage(a,b){
     return x.pathname.replace(/\/$/,'')===y.pathname.replace(/\/$/,'')&&x.searchParams.get('q')===y.searchParams.get('q');
   }catch(_){return false;}
 }
-const api={BASE,SIZE,norm,similarity,versions,parseLine,parseList,decodeFile,canonicalTrackUrl,rank,autoMatch,playlistName,counts,candidates,report,searchUrl,isSoundCloud,samePage,noResults,isTrackIssue};
+const api={BASE,SIZE,norm,similarity,versions,parseLine,parseList,decodeFile,canonicalTrackUrl,rank,autoMatch,matchPercent,normalizeTracks,yandexUrl,playlistName,counts,candidates,report,searchUrl,isSoundCloud,samePage,noResults,isTrackIssue};
 if(typeof module!=='undefined'&&module.exports)module.exports=api;
 root.TransferCore=api;
 })(globalThis);
