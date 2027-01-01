@@ -18,7 +18,7 @@ function setup(){
   const nodes=new Map();
   const el=id=>{if(!nodes.has(id))nodes.set(id,new El());return nodes.get(id);};
   const document={getElementById:el,querySelector:()=>el('file-label'),createElement:()=>new El(),body:new El()};
-  const data={};let tab=null,doc=0,lock=false,failAt=2,manualAt=0,autoAt=0,createCalls=0,failCreate=false,fast=false,fastCalls=0,addCalls=[],emptyAt=0,issues=[];
+  const data={};let tab=null,doc=0,lock=false,failAt=2,manualAt=0,autoAt=0,createCalls=0,failCreate=false,fast=false,fastCalls=0,addCalls=[],emptyAt=0,issues=[],weakAt=0,belowAt=0,importSteps=0;
   const tabs=new Map();let nextId=0,maxTabs=0;
   function navigate(id,url){doc++;tab={id,windowId:2,url,status:'complete',doc,injected:false};tabs.set(id,tab);return tab;}
   const chrome={
@@ -26,7 +26,7 @@ function setup(){
       get:async k=>Object.fromEntries((Array.isArray(k)?k:[k]).map(key=>[key,structuredClone(data[key])])),
       set:async v=>{Object.assign(data,structuredClone(v));}
     }},
-    scripting:{executeScript:async({target})=>{tabs.get(target.tabId).injected=true;}},
+    scripting:{executeScript:async({target,func,args})=>{if(func){assert.ok(tabs.get(target.tabId).url.startsWith('https://music.yandex.ru/'));if(args[1])return [{result:{ready:true,advertised:2}}];importSteps++;return [{result:{ready:true,advertised:2,rows:[{artist:'A — B',title:'Song 1'},{artist:'Artist 2',title:'Song 2'}],top:100,height:200,end:true}}];}tabs.get(target.tabId).injected=true;}},
     windows:{update:async()=>{}},
     tabs:{
       getCurrent:async()=>({id:99}),
@@ -53,7 +53,7 @@ function setup(){
           const num=q.match(/Artist (\d+)/)[1];
           if(issues.includes(Number(num)))return {ok:false,code:'SEARCH_TIMEOUT',error:'search timeout'};
           if(emptyAt===Number(num))return {ok:true,status:'empty',candidates:[]};
-          return {ok:true,candidates:[{artist:'Artist '+num,title:'Song '+num,url:'https://soundcloud.com/artist-'+num+'/song-'+num}]};
+          return {ok:true,candidates:[{artist:belowAt===Number(num)?'QQQQQQQQQ':weakAt===Number(num)?'QQQQQQQQQ':'Artist '+num,title:belowAt===Number(num)?'ZZZZZZZZ':'Song '+num,url:'https://soundcloud.com/artist-'+num+'/song-'+num}]};
         }
         if(m.action==='create'){createCalls++;if(failCreate)return {ok:false,error:'connection lost after Save'};autoAt=0;return {ok:true,status:'creation_submitted'};}
         if(m.action==='add'){
@@ -77,7 +77,7 @@ function setup(){
   vm.runInContext(code,ctx);
   function invoke(id,event='click'){return el(id).handlers[event]?.({});}
   return {el,invoke,data,addCalls,get project(){return data['project:'+data.lastProject];},
-    get tab(){return tab;},setManual:n=>manualAt=n,setFail:n=>failAt=n,setAuto:n=>autoAt=n,setFailCreate:v=>failCreate=v,get createCalls(){return createCalls;},setFast:v=>fast=v,setEmpty:n=>emptyAt=n,setIssues:v=>issues=v,get fastCalls(){return fastCalls;},get docs(){return doc;},get maxTabs(){return maxTabs;},get openTabs(){return tabs.size;}};
+    get tab(){return tab;},setManual:n=>manualAt=n,setFail:n=>failAt=n,setAuto:n=>autoAt=n,setFailCreate:v=>failCreate=v,get createCalls(){return createCalls;},setFast:v=>fast=v,setEmpty:n=>emptyAt=n,setIssues:v=>issues=v,get fastCalls(){return fastCalls;},get docs(){return doc;},get maxTabs(){return maxTabs;},get openTabs(){return tabs.size;},setWeak:n=>weakAt=n,setBelow:n=>belowAt=n,get importSteps(){return importSteps;}};
 }
 async function load(f,count=7){
   await settle();
@@ -130,14 +130,14 @@ test('uncertain Save recorded before submission; resume does not create twice',a
   assert.equal(f.createCalls,1);
 });
 
-test('500 tracks with 3 tabs, no extra navigation per add, no remaining worker tabs',async()=>{
+test('500 tracks with 5 tabs, no extra navigation per add, no remaining worker tabs',async()=>{
   const f=setup();await load(f,500);f.setFail(0);
   await f.invoke('all');
   assert.equal(C.counts(f.project).added,500);
   assert.equal(f.el('added').textContent,'500');
-  assert.equal(f.maxTabs,3);
+  assert.equal(f.maxTabs,5);
   assert.equal(f.openTabs,0);
-  assert.equal(f.docs,503);
+  assert.equal(f.docs,505);
   assert.equal(new Set(f.addCalls).size,500);
 });
 test('one tab mode and invalid selection',async()=>{
@@ -171,4 +171,23 @@ test('three consecutive search failures stop before further searches',async()=>{
   assert.equal(f.project.items[3].status,'review');
   assert.equal(f.project.items[4]?.status??'pending','pending');
   assert.deepEqual(f.addCalls,[1]);
+});
+
+test('auto adds an imperfect candidate above 30%, skips below 30%, records percentage',async()=>{
+  const f=setup();await load(f);f.setFail(0);f.setWeak(2);f.setBelow(3);
+  await f.invoke('all');
+  assert.equal(f.project.items[1].status,'added');
+  assert.ok(f.project.items[1].match.score>=.30&&f.project.items[1].match.score<1);
+  assert.match(f.project.items[1].note,/60%/);
+  assert.equal(f.project.items[2].status,'review');
+  assert.ok(!f.addCalls.includes(3));
+});
+test('direct Yandex import collects metadata into same saved project model',async()=>{
+  const f=setup();await settle();
+  f.el('yandexUrl').value='https://music.yandex.ru/playlists/lk-test';
+  await f.invoke('export');
+  assert.equal(C.counts(f.project).total,2);
+  assert.equal(f.project.tracks[0].artist,'A — B');
+  assert.equal(f.openTabs,0);
+  assert.ok(f.importSteps>=5);
 });
