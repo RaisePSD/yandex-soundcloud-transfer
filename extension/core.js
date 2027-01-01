@@ -177,7 +177,7 @@ function noResults(body,query=null){
   // SoundCloud may split the empty-state sentence across nested DOM nodes.
   // Collapse whitespace before matching so "Sorry we didn't find..." is still
   // recognized even when innerText inserts line breaks between spans.
-  const copy=String(body||'').replace(/\\u00a0/g,' ').replace(/[“”]/g,'"').replace(/[‘’ʼ]/g,"'").replace(/\\s+/g,' ').trim();
+  const copy=String(body||'').replace(/\u00a0/g,' ').replace(/[“”]/g,'"').replace(/[‘’ʼ]/g,"'").replace(/\s+/g,' ').trim();
   if(!EMPTY_RESULT.test(copy))return false;
   if(query===null)return true;
   const q=norm(query);
