@@ -7,6 +7,7 @@ const SCOPE='sc-transfer-v1';
 const LOCK='soundcloud-transfer-dashboard-v1';
 let project=null,running=false,stopRequested=false,workingTab=null,dashboardTab=null,token=null,manualResolve=null;
 let logs=[],shownReview=25,fastFailures=0,fastAnnounced=false;
+const reviewDone=Object.create(null);
 const pause=ms=>new Promise(r=>setTimeout(r,ms));
 function log(message,kind=''){
   const entry={time:new Date().toLocaleTimeString('ru-RU'),message:String(message),kind};
@@ -68,11 +69,15 @@ function render(){
 function renderReview(){
   const root=$('reviewList');root.replaceChildren();
   if(!project){$('reviewPanel').hidden=true;return;}
-  const indexes=Object.keys(project.items).map(Number).filter(i=>['review','missing','error'].includes(project.items[i]?.status)).sort((a,b)=>a-b);
+  const indexes=[...new Set([
+    ...Object.keys(project.items).map(Number).filter(i=>['review','missing','error'].includes(project.items[i]?.status)),
+    ...Object.keys(reviewDone).map(Number)
+  ])].sort((a,b)=>a-b);
   $('reviewPanel').hidden=!indexes.length;
   for(const i of indexes.slice(0,shownReview)){
     const tr=project.tracks[i];if(!tr)continue;
-    const item=project.items[i],box=document.createElement('div');box.className='review-item';
+    const item=project.items[i]||{},doneState=reviewDone[i],box=document.createElement('div');
+    box.className='review-item'+(doneState?' review-item-done':'');
     const title=document.createElement('h3');title.textContent=(i+1)+'. '+tr.artist+' — '+tr.title;box.append(title);
     const note=document.createElement('div');note.className='note';note.textContent=project.overrides[i]?'Выбрано вручную: '+project.overrides[i]:item.note||item.status;box.append(note);
     for(const candidate of (item.alternatives||[]).slice(0,3)){
@@ -80,19 +85,54 @@ function renderReview(){
       const row=document.createElement('div');row.className='candidate';
       const link=document.createElement('a');link.href=url;link.target='_blank';link.rel='noopener noreferrer';
       link.textContent=candidate.artist+' — '+candidate.title+(typeof candidate.score==='number'?' ('+Math.round(candidate.score*100)+'%)':'');
-      const choose=document.createElement('button');choose.className='secondary';choose.textContent='Выбрать';choose.disabled=running;
-      choose.addEventListener('click',()=>setOverride(i,url).catch(fail));
+      const choose=document.createElement('button');choose.className='secondary';choose.textContent='Выбрать';choose.disabled=running||Boolean(doneState);
+      choose.addEventListener('click',()=>chooseAndAdd(i,url));
       row.append(link,choose);box.append(row);
     }
     const row=document.createElement('div');row.className='override-row';
-    const input=document.createElement('input');input.type='url';input.placeholder='Ссылка на точную запись SoundCloud';input.disabled=running;
-    const btn=document.createElement('button');btn.className='secondary';btn.textContent='Подтвердить URL';btn.disabled=running;
-    btn.addEventListener('click',()=>setOverride(i,input.value).catch(fail));row.append(input,btn);box.append(row);root.append(box);
+    const input=document.createElement('input');input.type='url';input.placeholder='Ссылка на точную запись SoundCloud';input.disabled=running||Boolean(doneState);
+    const btn=document.createElement('button');btn.className='secondary';btn.textContent='Подтвердить URL';btn.disabled=running||Boolean(doneState);
+    btn.addEventListener('click',()=>setOverride(i,input.value).catch(fail));row.append(input,btn);box.append(row);
+    if(doneState){
+      const overlay=document.createElement('div');overlay.className='review-done-overlay';
+      const message=document.createElement('span');message.textContent=doneState==='processing'?'Добавляется…':'Выполнено';
+      overlay.append(message);box.append(overlay);
+    }
+    root.append(box);
   }
   const firstCount=Object.keys(project.items).map(Number).filter(i=>project.items[i]?.status==='review'&&C.canonicalTrackUrl(project.items[i]?.alternatives?.[0]?.url)).length;
   $('addFirstReview').disabled=running||firstCount===0;
   $('addFirstReview').textContent='Добавить первые совпадения в списки ('+firstCount+')';
   $('moreReview').hidden=indexes.length<=shownReview;
+}
+async function chooseAndAdd(index,url){
+  if(running)return;
+  const canonical=C.canonicalTrackUrl(url,true);
+  if(!canonical)throw Error('Нужна точная ссылка на одну существующую запись SoundCloud.');
+  if(reviewDone[index])return;
+  reviewDone[index]='processing';
+  render();
+  try{
+    await setOverride(index,canonical);
+    await run('selected',[index]);
+    if(project?.items[index]?.status==='added'){
+      reviewDone[index]='done';
+      render();
+      setTimeout(()=>{
+        if(reviewDone[index]==='done'){
+          delete reviewDone[index];
+          render();
+        }
+      },120000);
+    }else{
+      delete reviewDone[index];
+      render();
+    }
+  }catch(error){
+    delete reviewDone[index];
+    render();
+    fail(error);
+  }
 }
 async function setOverride(index,url){
   const canonical=C.canonicalTrackUrl(url,true);if(!canonical)throw Error('Нужна точная ссылка на одну существующую запись SoundCloud.');
