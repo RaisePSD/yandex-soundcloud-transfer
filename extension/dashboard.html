@@ -12,7 +12,7 @@
   <main>
     <header>
       <div class="brand"><img src="icon48.png" width="46" height="46" alt=""><div><h1>Яндекс → SoundCloud</h1><p>Перенос треков в твоём Chrome</p></div></div>
-      <div class="head-actions"><button id="openLibrary" class="quiet">Мои плейлисты ↗</button><span class="version">v1.3</span></div>
+      <div class="head-actions"><button id="openLibrary" class="quiet">Мои плейлисты ↗</button><span class="version">v1.4</span></div>
     </header>
     <section class="panel source-panel" aria-label="Исходный список">
       <div class="section-title"><h2>Список треков</h2><span id="sourceLabel" class="muted">Список ещё не загружен</span></div>
@@ -64,6 +64,7 @@
     </section>
     <section class="panel review-panel" id="reviewPanel" hidden>
       <div class="section-title"><h2>Проверить совпадения</h2><span class="muted">Выбери только правильную версию</span></div>
+      <div class="action-row bulk-review-actions"><button id="addFirstReview" class="primary" disabled>Добавить первые совпадения в списки</button><span class="hint">Добавляет первый предложенный SoundCloud вариант для каждого трека «На проверку».</span></div>
       <div id="reviewList"></div>
       <div class="action-row"><button id="moreReview" class="secondary" hidden>Показать ещё</button></div>
     </section>
