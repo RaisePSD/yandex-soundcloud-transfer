@@ -38,7 +38,7 @@ function fixture({already=false,missing=false,blocked=false,duplicate=false,logi
   });
   const row2=new Element('',{class:'addToPlaylistItem'},row.queries);
   const card=new Element('',{},s=>s==='a.soundTitle__title'?[title]:s==='a.soundTitle__username'?[artist]:s==='button.sc-button-addtoset'?[action]:[]);
-  const emptyCopy="Sorry we didn’t find any\\nresults for “Test Artist Blue Forest”";
+  const emptyCopy="Sorry we didn’t find any\nresults for “Test Artist Blue Forest”";
   const body={innerText:blocked?'Too many requests':emptySearch?emptyCopy:'',textContent:blocked?'Too many requests':emptySearch?emptyCopy:''};
   const document={body,querySelector:()=>null,querySelectorAll:s=>{
     if(s===CARD)return emptySearch||unknownSearch?[]:[card];
